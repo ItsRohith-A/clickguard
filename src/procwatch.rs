@@ -159,6 +159,22 @@ pub fn find_running(allow: &rules::Allowlist) -> Vec<(u32, String, String, Vec<H
     out
 }
 
+/// (lowercase exe name, full path) of a running process.
+pub fn process_info(pid: u32) -> Option<(String, String)> {
+    if pid == 0 {
+        return None;
+    }
+    let mut sys = System::new().ok()?;
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[p]), true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
+    sys.process(p).map(|pr| {
+        (
+            pr.name().to_string_lossy().to_lowercase(),
+            pr.exe().map(|e| e.display().to_string()).unwrap_or_default(),
+        )
+    })
+}
+
 pub fn kill_pid_tree(pid: u32) -> bool {
     let Some(sys) = snapshot() else { return false };
     let pid = Pid::from_u32(pid);

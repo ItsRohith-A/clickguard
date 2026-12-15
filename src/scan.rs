@@ -37,6 +37,10 @@ pub enum Fix {
     KillTree { pid: u32 },
     DefenderRemoveThreats,
     DefenderEnableRealtime,
+    ResetProxy,
+    CommentHostsLines { lines: Vec<String> },
+    RemoveDefenderExclusion { kind: String, value: String },
+    BlockProgram { path: String },
 }
 
 pub const RUN_MRU: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU";
@@ -62,8 +66,29 @@ pub fn collect() -> Vec<Finding> {
     ps_event_log(&allow, &mut f);
     deno_leftovers(&mut f);
     temp_scripts(&mut f);
+    crate::tamper::check(&mut f);
+    network_now(&mut f);
     f.sort_by(|a, b| b.severity.cmp(&a.severity));
     f
+}
+
+/// Suspicious connections the network monitor has seen (when the guard runs in this process).
+fn network_now(f: &mut Vec<Finding>) {
+    let mut seen = std::collections::HashSet::new();
+    for c in crate::net::recent(Some(Severity::High), 200) {
+        if !seen.insert(c.path.clone()) {
+            continue;
+        }
+        let target = c.domain.clone().unwrap_or_else(|| c.remote_ip.clone());
+        f.push(Finding {
+            severity: c.severity.unwrap_or(Severity::High),
+            area: "network",
+            location: format!("{} → {target}:{}", c.process, c.remote_port),
+            reason: c.reasons.join("; "),
+            evidence: c.path.clone(),
+            fix: (!c.path.is_empty()).then(|| Fix::BlockProgram { path: c.path.clone() }),
+        });
+    }
 }
 
 pub fn print(f: &[Finding]) {

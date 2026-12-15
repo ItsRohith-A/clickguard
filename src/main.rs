@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use clickguard::rules::{self, Severity};
-use clickguard::{clean, defender, guard, harden, scan, store};
+use clickguard::{clean, defender, firewall, guard, harden, intel, net, scan, store, tamper, tripwire};
 
 #[derive(Parser)]
 #[command(name = "clickguard", version, about = "Protects Windows against ClickFix / fake-CAPTCHA paste-and-run malware")]
@@ -22,7 +22,40 @@ enum Cmd {
         /// Disable the process guard
         #[arg(long)]
         no_process: bool,
+        /// Disable the outbound network monitor
+        #[arg(long)]
+        no_network: bool,
+        /// Firewall-block programs behind critical connections (needs admin)
+        #[arg(long)]
+        autoblock: bool,
+        /// Disable the credential-theft tripwire watcher
+        #[arg(long)]
+        no_tripwire: bool,
     },
+    /// Show outbound connections seen by the network monitor (runs it for N seconds)
+    Net {
+        #[arg(long, default_value_t = 20)]
+        seconds: u64,
+        /// Show every connection, not only suspicious ones
+        #[arg(long)]
+        all: bool,
+    },
+    /// Credential-theft tripwire: audit reads of browser passwords/cookies & wallets (admin)
+    Tripwire {
+        #[arg(value_parser = ["on", "off", "status"])]
+        action: String,
+    },
+    /// Firewall blocks made by ClickGuard
+    Firewall {
+        #[arg(value_parser = ["list", "block-program", "block-ip", "remove"])]
+        action: String,
+        /// Program path, IP, or rule id (for remove)
+        target: Option<String>,
+    },
+    /// Update abuse.ch threat-intel lists now
+    Intel,
+    /// Accept current proxy / certificates / services / Defender exclusions as known-good
+    Baseline,
     /// Scan this PC for traces of a past ClickFix infection
     Scan {
         /// Output JSON
@@ -82,7 +115,69 @@ enum Cmd {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
-        Cmd::Watch { no_kill, no_clipboard, no_process } => watch(!no_kill, !no_clipboard, !no_process),
+        Cmd::Watch { no_kill, no_clipboard, no_process, no_network, autoblock, no_tripwire } => watch(guard::Config {
+            clipboard: !no_clipboard,
+            process: !no_process,
+            kill: !no_kill,
+            network: !no_network,
+            autoblock,
+            tripwire: !no_tripwire,
+        }),
+        Cmd::Net { seconds, all } => {
+            guard::start(guard::Config { clipboard: false, process: false, network: true, autoblock: false, tripwire: false, kill: false })?;
+            eprintln!("Watching outbound connections for {seconds}s...");
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            let min = if all { None } else { Some(Severity::Low) };
+            for c in net::recent(min, 500).iter().rev() {
+                let sev = c.severity.map(|s| s.to_string()).unwrap_or_else(|| "-".into());
+                let target = c.domain.clone().unwrap_or_else(|| c.remote_ip.clone());
+                println!("[{sev:<8}] {:<22} pid {:<6} -> {target}:{}  {}", c.process, c.pid, c.remote_port, c.reasons.join("; "));
+            }
+            let s = net::stats();
+            println!("\n{} connection(s), {} suspicious, {} critical, {} program(s).", s.total, s.suspicious, s.critical, s.processes);
+            Ok(())
+        }
+        Cmd::Tripwire { action } => {
+            match action.as_str() {
+                "on" => println!("Tripwire armed on {} credential store(s).", tripwire::enable()?),
+                "off" => println!("Tripwire removed from {} store(s).", tripwire::disable()?),
+                _ => {
+                    let s = tripwire::status();
+                    println!("enabled: {}  admin: {}  stores found: {}", s.enabled, s.admin, s.targets);
+                    for t in tripwire::targets() {
+                        println!("  {}  ({})", t.what, t.path);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Firewall { action, target } => {
+            let t = || target.clone().ok_or_else(|| anyhow::anyhow!("give a target"));
+            match action.as_str() {
+                "block-program" => println!("added: {}", firewall::block_program(&t()?)?),
+                "block-ip" => println!("added: {}", firewall::block_ip(&t()?)?),
+                "remove" => {
+                    firewall::remove(&t()?)?;
+                    println!("removed");
+                }
+                _ => {
+                    for r in firewall::list() {
+                        println!("{}  (id {})", r.display_name, r.id);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Intel => {
+            let s = intel::update()?;
+            println!("abuse.ch lists: {} C2 IPs, {} malware hosts (updated {})", s.bad_ips, s.bad_domains, s.updated.unwrap_or_default());
+            Ok(())
+        }
+        Cmd::Baseline => {
+            tamper::accept_baseline()?;
+            println!("Current system state saved as the known-good baseline.");
+            Ok(())
+        }
         Cmd::Scan { json } => std::process::exit(scan::run(json)?),
         Cmd::Clean { yes, include_medium, remove_deno, no_defender_scan } => {
             std::process::exit(clean::run(yes, include_medium, remove_deno, !no_defender_scan)?)
@@ -128,14 +223,16 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-fn watch(kill: bool, clip: bool, procs: bool) -> anyhow::Result<()> {
-    anyhow::ensure!(clip || procs, "both guards disabled; nothing to do");
-    guard::start(clip, procs, kill)?;
+fn watch(cfg: guard::Config) -> anyhow::Result<()> {
+    guard::start(cfg)?;
     eprintln!(
-        "ClickGuard running — clipboard guard: {}, process guard: {} (kill: {}). Log: {}",
-        on(clip),
-        on(procs),
-        on(kill),
+        "ClickGuard running — clipboard: {}, process: {} (kill: {}), network: {} (autoblock: {}), tripwire: {}. Log: {}",
+        on(cfg.clipboard),
+        on(cfg.process),
+        on(cfg.kill),
+        on(cfg.network),
+        on(cfg.autoblock),
+        on(cfg.tripwire),
         store::data_dir().join("events.jsonl").display()
     );
     loop {

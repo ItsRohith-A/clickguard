@@ -2,3 +2,4 @@
 /app/src-tauri/target
 /app/src-tauri/gen
 *.quarantined
+/node_modules

@@ -12,3 +12,4 @@ clickguard = { path = "../.." }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+anyhow = "1"

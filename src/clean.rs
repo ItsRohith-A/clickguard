@@ -226,6 +226,10 @@ pub fn describe(fix: &Fix) -> String {
         Fix::KillTree { pid } => format!("kill process {pid} and its children"),
         Fix::DefenderRemoveThreats => "have Microsoft Defender remove all active threats".to_string(),
         Fix::DefenderEnableRealtime => "turn Defender real-time protection back on".to_string(),
+        Fix::ResetProxy => "turn off the web proxy / proxy script".to_string(),
+        Fix::CommentHostsLines { lines } => format!("disable {} hosts file entr{}", lines.len(), if lines.len() == 1 { "y" } else { "ies" }),
+        Fix::RemoveDefenderExclusion { kind, value } => format!("remove Defender {kind} exclusion {value}"),
+        Fix::BlockProgram { path } => format!("block {path} from the internet (firewall)"),
     }
 }
 
@@ -240,6 +244,50 @@ fn apply(fix: &Fix, backup: &Path) -> anyhow::Result<()> {
     match fix {
         Fix::DefenderRemoveThreats => crate::defender::remove_threats()?,
         Fix::DefenderEnableRealtime => crate::defender::enable_realtime()?,
+        Fix::ResetProxy => {
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            let key = hkcu.open_subkey_with_flags(crate::tamper::INTERNET_SETTINGS, KEY_READ | KEY_SET_VALUE)?;
+            for v in ["ProxyEnable", "ProxyServer", "AutoConfigURL"] {
+                let _ = backup_reg_value(&key, "HKCU", crate::tamper::INTERNET_SETTINGS, v, backup);
+            }
+            key.set_value("ProxyEnable", &0u32)?;
+            let _ = key.delete_value("AutoConfigURL");
+        }
+        Fix::CommentHostsLines { lines } => {
+            let path = crate::tamper::HOSTS;
+            let text = fs::read_to_string(path)?;
+            let bak = backup.join("hosts");
+            if !bak.exists() {
+                fs::write(&bak, &text)?;
+            }
+            let new: Vec<String> = text
+                .lines()
+                .map(|l| if lines.iter().any(|x| x == l) { format!("# disabled by ClickGuard: {l}") } else { l.to_string() })
+                .collect();
+            fs::write(path, new.join("\r\n") + "\r\n").map_err(|e| {
+                if e.kind() == std::io::ErrorKind::PermissionDenied {
+                    anyhow::anyhow!("needs Administrator")
+                } else {
+                    e.into()
+                }
+            })?;
+        }
+        Fix::RemoveDefenderExclusion { kind, value } => {
+            let param = match kind.as_str() {
+                "process" => "ExclusionProcess",
+                "extension" => "ExclusionExtension",
+                _ => "ExclusionPath",
+            };
+            fs::write(backup.join(format!("defender-exclusion-{}.txt", sanitize(value))), format!("{kind}:{value}"))?;
+            let out = scan::powershell(&format!(
+                "$ErrorActionPreference='Stop'; Remove-MpPreference -{param} '{}'",
+                value.replace('\'', "''")
+            ))?;
+            anyhow::ensure!(out.status.success(), "needs Administrator");
+        }
+        Fix::BlockProgram { path } => {
+            crate::firewall::block_program(path)?;
+        }
         Fix::KillTree { pid } => {
             anyhow::ensure!(crate::procwatch::kill_pid_tree(*pid), "process not found or access denied");
         }

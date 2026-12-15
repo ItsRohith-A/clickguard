@@ -1,23 +1,75 @@
-//! Clipboard guard: ClickFix pages silently copy a command to your clipboard and then
-//! tell you to press Win+R, Ctrl+V, Enter. We catch it at copy time and swap it out.
+//! Clipboard guard.
+//!
+//! 1. ClickFix: pages silently copy a command to your clipboard and tell you to press
+//!    Win+R, Ctrl+V, Enter. We catch it at copy time and swap it for a harmless line.
+//! 2. Clippers: malware that swaps a crypto wallet address you copied for the
+//!    attacker's. We spot an address replaced by another one, or a wallet address
+//!    put on the clipboard by a background process, restore yours and alert.
 
 use crate::rules::{self, Severity};
 use crate::store;
+use regex::Regex;
+use std::sync::LazyLock;
+use std::time::Instant;
 use std::{thread, time::Duration};
+use windows_sys::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 /// Single line starting with '#': a comment in PowerShell/bash, a harmless
 /// "cannot find" error in Win+R and cmd. Nothing in it executes.
 pub const WARNING: &str = "# CLICKGUARD BLOCKED THIS PASTE: a web page put a malware command on your clipboard (ClickFix / fake CAPTCHA scam). Real websites never ask you to paste commands into Win+R, PowerShell or Terminal. If you are sure it is safe, run: clickguard release";
 
+static WALLETS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("Bitcoin", r"^(bc1[a-z0-9]{25,62}|[13][a-km-zA-HJ-NP-Z1-9]{25,34})$"),
+        ("Ethereum/EVM", r"^0x[a-fA-F0-9]{40}$"),
+        ("Tron", r"^T[1-9A-HJ-NP-Za-km-z]{33}$"),
+        ("Monero", r"^[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}$"),
+        ("Litecoin", r"^(ltc1[a-z0-9]{39,59}|[LM][a-km-zA-HJ-NP-Z1-9]{26,33})$"),
+        ("Dogecoin", r"^D[5-9A-HJ-NP-U][1-9A-HJ-NP-Za-km-z]{32}$"),
+    ]
+    .into_iter()
+    .map(|(k, r)| (k, Regex::new(r).unwrap()))
+    .collect()
+});
+
+/// Programs that legitimately put text on the clipboard in the background.
+const CLIPBOARD_TOOLS: &[&str] = &[
+    "explorer.exe", "textinputhost.exe", "ditto.exe", "clipboardfusion.exe", "1password.exe",
+    "bitwarden.exe", "keepass.exe", "keepassxc.exe", "powertoys.advancedpaste.exe",
+];
+
+pub fn wallet_kind(text: &str) -> Option<&'static str> {
+    let t = text.trim();
+    WALLETS.iter().find(|(_, re)| re.is_match(t)).map(|(k, _)| *k)
+}
+
+fn pid_of_window(hwnd: windows_sys::Win32::Foundation::HWND) -> u32 {
+    if hwnd.is_null() {
+        return 0;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid
+}
+
 pub fn run() {
     let mut last = 0u64;
+    let mut last_seq = 0u32;
+    let mut last_wallet: Option<(String, &'static str, Instant)> = None;
     let mut clip: Option<arboard::Clipboard> = None;
     loop {
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(100));
         if !crate::guard::CLIPBOARD.load(std::sync::atomic::Ordering::Relaxed) {
             clip = None;
             continue;
         }
+        // Cheap change check: only read the clipboard when its sequence number moves.
+        let seq = unsafe { GetClipboardSequenceNumber() };
+        if seq == last_seq {
+            continue;
+        }
+        last_seq = seq;
         if clip.is_none() {
             clip = arboard::Clipboard::new().ok();
         }
@@ -26,7 +78,8 @@ pub fn run() {
             Ok(t) => t,
             Err(arboard::Error::ContentNotAvailable) => continue,
             Err(_) => {
-                clip = None; // clipboard busy/locked by another app: reopen next tick
+                clip = None; // clipboard busy/locked by another app: retry next change
+                last_seq = 0;
                 continue;
             }
         };
@@ -39,6 +92,56 @@ pub fn run() {
             continue;
         }
 
+        // ---- clipper detection ----
+        if let Some(kind) = wallet_kind(&text) {
+            let now_addr = text.trim().to_string();
+            let owner = pid_of_window(unsafe { GetClipboardOwner() });
+            let fg = pid_of_window(unsafe { GetForegroundWindow() });
+            let owner_info = crate::procwatch::process_info(owner);
+            let owner_name = owner_info.as_ref().map(|i| i.0.clone()).unwrap_or_else(|| "unknown".into());
+
+            let swapped = last_wallet
+                .as_ref()
+                .filter(|(a, k, at)| *k == kind && *a != now_addr && at.elapsed() < Duration::from_millis(1500))
+                .map(|(a, _, _)| a.clone());
+            let background = owner != 0 && fg != 0 && owner != fg && !CLIPBOARD_TOOLS.contains(&owner_name.as_str());
+
+            if swapped.is_some() || background {
+                let mut restored = false;
+                if let Some(orig) = &swapped {
+                    if cb.set_text(orig.clone()).is_ok() {
+                        last = store::text_hash(orig);
+                        restored = true;
+                    }
+                }
+                let sev = if swapped.is_some() { Severity::Critical } else { Severity::High };
+                let path = owner_info.map(|i| i.1).unwrap_or_default();
+                store::log_event(
+                    "clipboard",
+                    sev,
+                    &format!(
+                        "{kind} address on clipboard {} by {owner_name} (pid {owner}){}",
+                        if swapped.is_some() { "was SWAPPED" } else { "was set in the background" },
+                        if restored { " — your address restored" } else { "" }
+                    ),
+                    &format!("now: {now_addr} | before: {} | {path}", swapped.clone().unwrap_or_default()),
+                );
+                store::notify(
+                    "ClickGuard: wallet address hijack attempt",
+                    &format!(
+                        "{owner_name} changed the {kind} address on your clipboard.{} Check the address before you send money.",
+                        if restored { " Your original address was put back." } else { "" }
+                    ),
+                );
+                if restored {
+                    continue;
+                }
+            }
+            last_wallet = Some((now_addr, kind, Instant::now()));
+            continue;
+        }
+
+        // ---- ClickFix command detection ----
         let hits = rules::analyze(&text, &store::load_allowlist());
         let Some(max) = rules::max_severity(&hits) else { continue };
         if max < Severity::High {
@@ -62,5 +165,18 @@ pub fn run() {
                 hits[0].why
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wallet_kind;
+
+    #[test]
+    fn wallets() {
+        assert_eq!(wallet_kind("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"), Some("Bitcoin"));
+        assert_eq!(wallet_kind("0x52908400098527886E0F7030069857D2E4169EE7"), Some("Ethereum/EVM"));
+        assert_eq!(wallet_kind("hello world"), None);
+        assert_eq!(wallet_kind("0x1234"), None);
     }
 }

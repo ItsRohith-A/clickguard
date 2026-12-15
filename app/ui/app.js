@@ -13,7 +13,14 @@ function showPage(name) {
   $$(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${name}`));
   if (name === "activity") loadEvents();
   if (name === "settings") loadAllow();
-  if (name === "protect") renderHarden();
+  if (name === "protect") {
+    renderHarden();
+    loadTripwire();
+  }
+  if (name === "network") {
+    loadNetwork();
+    loadFirewall();
+  }
 }
 window.showPage = showPage;
 $$("nav button").forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page)));
@@ -54,21 +61,31 @@ async function refreshStatus() {
   const g = status.guard;
   $("#t-clipboard").checked = g.running && g.clipboard;
   $("#t-process").checked = g.running && g.process;
+  $("#t-network").checked = g.running && g.network;
+  $("#t-tripwire").checked = g.running && g.tripwire;
   $("#t-kill").checked = g.kill;
+  $("#t-autoblock").checked = g.autoblock;
+
+  const n = status.net;
+  $("#net-summary").innerHTML = `
+    <span>Connections seen</span><span>${n.total}</span>
+    <span>Suspicious</span><span>${n.suspicious ? `<span class="pill warn">${n.suspicious}</span>` : "0"}</span>
+    <span>Critical</span><span>${n.critical ? `<span class="pill bad">${n.critical}</span>` : "0"}</span>
+    <span>Domain names</span><span>${status.dns_live ? '<span class="pill ok">LIVE</span>' : '<span class="pill warn">LIMITED</span> run as admin'}</span>`;
 
   const err = $("#guard-error");
   err.textContent = status.guard_error ? `Protection could not start: ${status.guard_error}` : "";
   err.classList.toggle("hidden", !status.guard_error);
 
   const hero = $("#hero");
-  const full = g.running && g.clipboard && g.process;
-  const any = g.running && (g.clipboard || g.process);
+  const full = g.running && g.clipboard && g.process && g.network;
+  const any = g.running && (g.clipboard || g.process || g.network);
   hero.className = `hero ${full ? "ok" : any ? "warn" : "bad"}`;
   $("#hero-icon").textContent = full ? "✓" : "!";
   $("#hero-title").textContent = full ? "This PC is protected" : any ? "Partially protected" : "Protection is off";
   $("#hero-sub").textContent = full
-    ? `Clipboard and process guards are active${g.kill ? " and will stop malicious commands" : " (alert-only mode)"}.`
-    : "Turn the guards on below to block fake CAPTCHA paste-and-run attacks.";
+    ? `Clipboard, process and network guards are active${g.kill ? " and will stop threats" : " (alert-only mode)"}.`
+    : "Turn the guards on below to block paste-and-run attacks and data theft.";
 
   const h = status.harden;
   $("#admin-badge").textContent = h.is_admin ? "● Running as administrator" : "○ Standard user";
@@ -89,16 +106,136 @@ async function refreshStatus() {
 async function setGuard() {
   try {
     await invoke("set_guard", {
-      clipboard: $("#t-clipboard").checked,
-      process: $("#t-process").checked,
-      kill: $("#t-kill").checked,
+      config: {
+        clipboard: $("#t-clipboard").checked,
+        process: $("#t-process").checked,
+        kill: $("#t-kill").checked,
+        network: $("#t-network").checked,
+        autoblock: $("#t-autoblock").checked,
+        tripwire: $("#t-tripwire").checked,
+      },
     });
   } catch (e) {
     toast(String(e), true);
   }
   refreshStatus();
 }
-["#t-clipboard", "#t-process", "#t-kill"].forEach((id) => $(id).addEventListener("change", setGuard));
+["#t-clipboard", "#t-process", "#t-kill", "#t-network", "#t-autoblock", "#t-tripwire"].forEach((id) =>
+  $(id).addEventListener("change", setGuard)
+);
+
+// ---------- network ----------
+async function loadNetwork() {
+  const f = $("#net-filter").value;
+  const conns = await invoke("net_connections", { min: f === "all" ? null : f, limit: 300 });
+  const n = status?.net || { total: 0, suspicious: 0, critical: 0, processes: 0 };
+  $("#net-stats").innerHTML = `
+    <div class="stat"><b>${n.total}</b><span>connections seen</span></div>
+    <div class="stat ${n.suspicious ? "warn" : ""}"><b>${n.suspicious}</b><span>suspicious</span></div>
+    <div class="stat ${n.critical ? "bad" : ""}"><b>${n.critical}</b><span>critical</span></div>
+    <div class="stat"><b>${n.processes}</b><span>programs online</span></div>`;
+  const note = $("#dns-note");
+  if (status && !status.dns_live) {
+    note.className = "banner info";
+    note.innerHTML = "Domain names are limited: this PC uses encrypted DNS, so Windows doesn't cache lookups. <b>Restart as administrator</b> to see live domain names (and catch stolen-data drops by name).";
+  } else note.className = "banner hidden";
+
+  $("#net-empty").classList.toggle("hidden", conns.length > 0);
+  $("#net-table").classList.toggle("hidden", conns.length === 0);
+  $("#net-table tbody").innerHTML = conns
+    .map((c) => {
+      const sev = c.severity ? sevName(c.severity) : "";
+      const dest = `${c.domain ? esc(c.domain) + "<br><span class='muted'>" : "<span>"}${esc(c.remote_ip)}:${c.remote_port}</span>`;
+      const why = (c.reasons || []).map(esc).join("<br>") + (c.action ? `<br><b>${esc(c.action)}</b>` : "");
+      return `<tr>
+        <td class="muted">${fmtTime(c.time)}</td>
+        <td>${sev ? `<span class="pill sev-${sev}">${sev}</span>` : '<span class="muted">-</span>'}</td>
+        <td><div class="proc" title="${esc(c.path)}">${esc(c.process)}</div><div class="muted small">pid ${c.pid}${c.signed === false ? " · unsigned" : ""}</div></td>
+        <td class="dest">${dest}</td>
+        <td class="small">${why}</td>
+        <td class="acts">
+          ${c.path ? `<button class="btn ghost" data-block-prog="${esc(c.path)}">Block program</button>` : ""}
+          <button class="btn ghost" data-block-ip="${esc(c.remote_ip)}">Block IP</button>
+        </td>
+      </tr>`;
+    })
+    .join("");
+  $$("[data-block-prog]").forEach((b) => b.addEventListener("click", () => block({ program: b.dataset.blockProg }, b)));
+  $$("[data-block-ip]").forEach((b) => b.addEventListener("click", () => block({ ip: b.dataset.blockIp }, b)));
+
+  const i = status?.intel;
+  if (i) {
+    $("#intel-status").innerHTML = `<span>Botnet C2 IPs</span><span>${i.bad_ips.toLocaleString()}</span>
+      <span>Malware hosts</span><span>${i.bad_domains.toLocaleString()}</span>
+      <span>Updated</span><span>${esc(i.updated || "never")}</span>`;
+  }
+}
+
+async function block(target, btn) {
+  const what = target.program || target.ip;
+  if (!confirm(`Block ${what} from the internet with Windows Firewall?\n\nYou can remove the block later under “Firewall blocks”.`)) return;
+  await busy(btn, "Blocking…", async () => {
+    const name = await invoke("firewall_block", { program: target.program ?? null, ip: target.ip ?? null });
+    toast(`Added: ${name}`);
+    loadFirewall();
+  });
+}
+
+async function loadFirewall() {
+  const rules = await invoke("firewall_list");
+  $("#fw-list").innerHTML = rules.length
+    ? rules.map((r) => `<li><span>${esc(r.n)}</span><button class="btn ghost" data-fw-remove="${esc(r.i)}">Remove</button></li>`).join("")
+    : '<li class="muted">No blocks yet.</li>';
+  $$("[data-fw-remove]").forEach((b) =>
+    b.addEventListener("click", () =>
+      busy(b, "Removing…", async () => {
+        await invoke("firewall_remove", { id: b.dataset.fwRemove });
+        loadFirewall();
+      })
+    )
+  );
+}
+
+$("#net-filter").addEventListener("change", loadNetwork);
+$("#btn-intel").addEventListener("click", (ev) =>
+  busy(ev.currentTarget, "Updating…", async () => {
+    const s = await invoke("intel_update");
+    toast(`Threat lists updated: ${s.bad_ips} C2 IPs, ${s.bad_domains} malware hosts.`);
+    await refreshStatus();
+    loadNetwork();
+  })
+);
+
+// ---------- tripwire & baseline ----------
+async function loadTripwire() {
+  const t = await invoke("tripwire_status");
+  const pill = $("#tw-state");
+  pill.textContent = t.status.enabled ? "ARMED" : "OFF";
+  pill.className = `pill ${t.status.enabled ? "ok" : "warn"}`;
+  $("#tw-targets").innerHTML = t.targets.length
+    ? t.targets.map((x) => `<li title="${esc(x.path)}"><span class="dot ${t.status.enabled ? "on" : ""}"></span>${esc(x.what)}</li>`).join("")
+    : '<li class="muted">No browser or wallet data found.</li>';
+}
+$("#btn-tw-on").addEventListener("click", (ev) =>
+  busy(ev.currentTarget, "Arming…", async () => {
+    const n = await invoke("tripwire_set", { on: true });
+    toast(`Tripwire armed on ${n} credential store(s).`);
+    loadTripwire();
+  })
+);
+$("#btn-tw-off").addEventListener("click", (ev) =>
+  busy(ev.currentTarget, "Disarming…", async () => {
+    await invoke("tripwire_set", { on: false });
+    toast("Tripwire disarmed.");
+    loadTripwire();
+  })
+);
+$("#btn-baseline").addEventListener("click", (ev) =>
+  busy(ev.currentTarget, "Saving…", async () => {
+    await invoke("accept_baseline");
+    toast("Current system state saved as known-good.");
+  })
+);
 
 $("#btn-admin").addEventListener("click", async () => {
   try {
@@ -307,5 +444,7 @@ loadDashEvents();
 setInterval(() => {
   if (document.hidden) return;
   loadDashEvents();
-  refreshStatus();
-}, 4000);
+  refreshStatus().then(() => {
+    if ($("#page-network").classList.contains("active")) loadNetwork();
+  });
+}, 3000);

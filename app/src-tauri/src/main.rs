@@ -1,8 +1,8 @@
 // Release builds: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clickguard::{clean, defender, guard, harden, rules, scan, store};
-use serde::{Deserialize, Serialize};
+use clickguard::{clean, defender, firewall, guard, harden, intel, net, rules, scan, store, tamper, tripwire};
+use serde::Serialize;
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -14,32 +14,19 @@ struct AppState {
     guard_error: Mutex<Option<String>>,
 }
 
-/// Guard toggles, persisted between runs.
-#[derive(Serialize, Deserialize, Clone, Copy)]
-struct Settings {
-    clipboard: bool,
-    process: bool,
-    kill: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Settings { clipboard: true, process: true, kill: true }
-    }
-}
-
+/// Guard toggles are persisted between runs.
 fn settings_path() -> std::path::PathBuf {
     store::data_dir().join("app-settings.json")
 }
 
-fn load_settings() -> Settings {
+fn load_settings() -> guard::Config {
     std::fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save_settings(s: Settings) {
+fn save_settings(s: guard::Config) {
     if let Ok(j) = serde_json::to_string_pretty(&s) {
         let _ = std::fs::write(settings_path(), j);
     }
@@ -59,20 +46,78 @@ fn get_status(state: State<'_, AppState>) -> serde_json::Value {
         "harden": harden::state(),
         "data_dir": store::data_dir(),
         "last_blocked": store::last_blocked(),
+        "net": net::stats(),
+        "dns_live": net::ETW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        "intel": intel::status(),
     })
 }
 
 #[tauri::command]
-fn set_guard(clipboard: bool, process: bool, kill: bool, state: State<'_, AppState>) -> Result<guard::GuardState, String> {
-    let s = Settings { clipboard, process, kill };
-    save_settings(s);
+fn set_guard(config: guard::Config, state: State<'_, AppState>) -> Result<guard::GuardState, String> {
+    save_settings(config);
     if guard::state().running {
-        guard::set(clipboard, process, kill);
+        guard::set(config);
     } else {
-        guard::start(clipboard, process, kill).map_err(|e| e.to_string())?;
+        guard::start(config).map_err(|e| e.to_string())?;
         *state.guard_error.lock().unwrap() = None;
     }
     Ok(guard::state())
+}
+
+// ---------- network ----------
+
+#[tauri::command]
+fn net_connections(min: Option<String>, limit: usize) -> Vec<net::Conn> {
+    let min = match min.as_deref() {
+        Some("low") => Some(rules::Severity::Low),
+        Some("medium") => Some(rules::Severity::Medium),
+        Some("high") => Some(rules::Severity::High),
+        _ => None,
+    };
+    net::recent(min, limit)
+}
+
+#[tauri::command]
+async fn firewall_list() -> Result<Vec<firewall::Rule>, String> {
+    blocking(firewall::list).await
+}
+
+#[tauri::command]
+async fn firewall_block(program: Option<String>, ip: Option<String>) -> Result<String, String> {
+    blocking(move || match (program, ip) {
+        (Some(p), _) => firewall::block_program(&p),
+        (None, Some(i)) => firewall::block_ip(&i),
+        _ => Err(anyhow::anyhow!("nothing to block")),
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn firewall_remove(id: String) -> Result<(), String> {
+    blocking(move || firewall::remove(&id)).await?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn intel_update() -> Result<intel::IntelStatus, String> {
+    blocking(intel::update).await?.map_err(|e| e.to_string())
+}
+
+// ---------- tripwire / tamper ----------
+
+#[tauri::command]
+async fn tripwire_status() -> Result<serde_json::Value, String> {
+    blocking(|| serde_json::json!({ "status": tripwire::status(), "targets": tripwire::targets() })).await
+}
+
+#[tauri::command]
+async fn tripwire_set(on: bool) -> Result<usize, String> {
+    blocking(move || if on { tripwire::enable() } else { tripwire::disable() }).await?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn accept_baseline() -> Result<(), String> {
+    blocking(tamper::accept_baseline).await?.map_err(|e| e.to_string())
 }
 
 // ---------- defender ----------
@@ -247,11 +292,18 @@ fn main() {
             release_blocked,
             open_data_dir,
             relaunch_admin,
+            net_connections,
+            firewall_list,
+            firewall_block,
+            firewall_remove,
+            intel_update,
+            tripwire_status,
+            tripwire_set,
+            accept_baseline,
         ])
         .setup(|app| {
             // Start the real-time guard with the saved toggles.
-            let s = load_settings();
-            if let Err(e) = guard::start(s.clipboard, s.process, s.kill) {
+            if let Err(e) = guard::start(load_settings()) {
                 *app.state::<AppState>().guard_error.lock().unwrap() = Some(e.to_string());
             }
 

@@ -14,6 +14,7 @@
     </div>
     <nav>
       <button data-page="dashboard" class="active">Dashboard</button>
+      <button data-page="network">Network</button>
       <button data-page="scan">Scan &amp; Clean</button>
       <button data-page="protect">Hardening</button>
       <button data-page="activity">Activity</button>
@@ -50,9 +51,27 @@
             <input type="checkbox" id="t-process" /><span class="switch"></span>
           </label>
           <label class="switch-row">
+            <div><b>Network monitor</b><small>Tracks which program sends data where. Flags stolen-data drops (Telegram bots, Discord webhooks, file-drop sites), tunnels, Tor and known malware servers.</small></div>
+            <input type="checkbox" id="t-network" /><span class="switch"></span>
+          </label>
+          <label class="switch-row">
+            <div><b>Credential-theft tripwire</b><small>Alerts when anything other than your browser reads saved passwords, cookies or wallets. Arm it on the Hardening page (admin).</small></div>
+            <input type="checkbox" id="t-tripwire" /><span class="switch"></span>
+          </label>
+          <label class="switch-row">
             <div><b>Stop malicious processes</b><small>Kill critical detections and everything they started. Off = alert only.</small></div>
             <input type="checkbox" id="t-kill" /><span class="switch"></span>
           </label>
+          <label class="switch-row">
+            <div><b>Auto-block in firewall</b><small>Cut a program off the internet the moment it sends data to a critical destination (admin).</small></div>
+            <input type="checkbox" id="t-autoblock" /><span class="switch"></span>
+          </label>
+        </div>
+
+        <div class="card">
+          <h2>Network</h2>
+          <div class="kv" id="net-summary"><span class="muted">Loading…</span><span></span></div>
+          <button class="btn ghost" data-goto="network">Open network monitor</button>
         </div>
 
         <div class="card">
@@ -77,6 +96,41 @@
           <h2>Recent activity</h2>
           <ul class="events compact" id="dash-events"></ul>
           <button class="btn ghost" data-goto="activity">View all</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- NETWORK -->
+    <section id="page-network" class="page">
+      <div class="page-head">
+        <div>
+          <h1>Network monitor</h1>
+          <p class="muted">Every outbound connection by program. Suspicious ones are scored by where they go (data drops, tunnels, Tor, known malware servers) and by who sends them (scripts, unsigned programs from Temp or Downloads).</p>
+        </div>
+        <select id="net-filter">
+          <option value="medium">Suspicious</option>
+          <option value="low">Low and above</option>
+          <option value="all">Everything</option>
+        </select>
+      </div>
+      <div class="stats" id="net-stats"></div>
+      <p id="dns-note" class="banner hidden"></p>
+      <table class="findings" id="net-table">
+        <thead><tr><th>Time</th><th>Severity</th><th>Program</th><th>Destination</th><th>Why</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="net-empty" class="empty hidden">Nothing suspicious yet. Switch the filter to “Everything” to see all traffic.</div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>Firewall blocks</h2>
+          <ul class="allow" id="fw-list"><li class="muted">Loading…</li></ul>
+        </div>
+        <div class="card">
+          <h2>Threat intelligence</h2>
+          <div class="kv" id="intel-status"></div>
+          <p class="muted small">Free lists from abuse.ch (botnet C2 servers and malware hosts), refreshed daily. Only the lists are downloaded. Nothing about this PC is sent.</p>
+          <button class="btn ghost" id="btn-intel">Update now</button>
         </div>
       </div>
     </section>
@@ -133,6 +187,27 @@
         </div>
       </div>
       <ul class="results" id="harden-results"></ul>
+
+      <div class="card">
+        <div class="row" style="justify-content: space-between">
+          <div>
+            <h2>Credential-theft tripwire</h2>
+            <p class="muted small">Windows audits every read of your saved passwords, cookies, Discord/Telegram sessions and crypto wallets. If anything other than the owning app reads them, ClickGuard alerts and, with “Stop malicious processes” on, kills it and blocks it from the internet before it can upload. Needs administrator.</p>
+          </div>
+          <span class="pill" id="tw-state"></span>
+        </div>
+        <ul class="checklist" id="tw-targets"></ul>
+        <div class="row gap">
+          <button class="btn" id="btn-tw-on">Arm tripwire</button>
+          <button class="btn ghost" id="btn-tw-off">Disarm</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Tamper baseline</h2>
+        <p class="muted small">ClickGuard remembers your proxy, trusted certificates, services and Defender exclusions, and alerts when malware changes them. If you changed something on purpose, accept the current state.</p>
+        <button class="btn ghost" id="btn-baseline">Accept current state as known-good</button>
+      </div>
     </section>
 
     <!-- ACTIVITY -->

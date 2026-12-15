@@ -14,12 +14,15 @@ arboard = "3"
 base64 = "0.22"
 chrono = "0.4"
 clap = { version = "4", features = ["derive"] }
+netstat2 = "0.11"
+ferrisetw = "1.2"
 notify-rust = "4"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sysinfo = "0.40"
 winreg = "0.56"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3

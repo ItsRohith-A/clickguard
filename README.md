@@ -62,6 +62,29 @@ clickguard allow get.scoop.sh   # trust a real installer domain you use
 clickguard release              # restore the last blocked clipboard text (asks first)
 ```
 
+## Beyond Windows Security
+
+| Gap | ClickGuard layer |
+|---|---|
+| No view of which program sends data where | **Network monitor**: every outbound connection by program, with live domain names (ETW, admin). Flags stolen-data drops (Telegram bot API, Discord webhooks, paste and file-drop sites), tunnels (ngrok, trycloudflare), dynamic DNS, public-IP recon, Tor and RAT ports, script hosts and unsigned Temp/Downloads programs going online, and abuse.ch threat-intel matches. Block a program or IP with one click, or turn on auto-block. |
+| Signed tools abused for theft look clean to antivirus | **Credential-theft tripwire**: Windows auditing on browser passwords and cookies, Discord and Telegram sessions, and crypto wallets. Any reader other than the owning app is alerted, killed and firewall-blocked (admin). |
+| Silent system tampering | **Tamper watch**: proxy and PAC hijack, hosts-file redirects, new trusted root certificates, rogue DNS servers, Defender exclusions, new services. |
+| Crypto clipboard hijackers | **Clipper detection**: a wallet address swapped for another one is restored, and the background process that did it is named. |
+
+```powershell
+clickguard net --seconds 30          # watch outbound traffic
+clickguard tripwire on               # arm credential tripwire (admin)
+clickguard firewall list             # ClickGuard's firewall blocks
+clickguard intel                     # refresh abuse.ch threat lists
+clickguard baseline                  # accept current settings as known-good
+clickguard watch --autoblock         # everything, plus auto firewall block
+```
+
+**Limits.** This is a user-mode guard on top of Defender, not a kernel driver. It doesn't
+inspect packet contents (HTTPS is encrypted), can't see rootkits, and polls connections
+every 1.5 s, so a very short connection can be missed. Live domain names and the tripwire
+need the app to run as administrator.
+
 ## Detect and clean up an existing infection
 
 ```powershell
