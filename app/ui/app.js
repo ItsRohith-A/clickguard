@@ -163,12 +163,17 @@ async function loadNetwork() {
   $$("[data-block-prog]").forEach((b) => b.addEventListener("click", () => block({ program: b.dataset.blockProg }, b)));
   $$("[data-block-ip]").forEach((b) => b.addEventListener("click", () => block({ ip: b.dataset.blockIp }, b)));
 
-  const i = status?.intel;
-  if (i) {
-    $("#intel-status").innerHTML = `<span>Botnet C2 IPs</span><span>${i.bad_ips.toLocaleString()}</span>
-      <span>Malware hosts</span><span>${i.bad_domains.toLocaleString()}</span>
-      <span>Updated</span><span>${esc(i.updated || "never")}</span>`;
-  }
+  if (status?.intel) renderIntel(status.intel);
+}
+
+function renderIntel(i) {
+  $("#intel-status").innerHTML = (i.sources || [])
+    .map(
+      (s) => `<span>${esc(s.name)}</span><span>${
+        s.error ? `<span class="pill bad" title="${esc(s.error)}">FAILED</span>` : s.entries.toLocaleString()
+      }<span class="muted small"> ${esc(s.updated || "never")}</span></span>`
+    )
+    .join("");
 }
 
 async function block(target, btn) {
@@ -200,9 +205,15 @@ $("#net-filter").addEventListener("change", loadNetwork);
 $("#btn-intel").addEventListener("click", (ev) =>
   busy(ev.currentTarget, "Updating…", async () => {
     const s = await invoke("intel_update");
-    toast(`Threat lists updated: ${s.bad_ips} C2 IPs, ${s.bad_domains} malware hosts.`);
+    renderIntel(s);
+    const failed = s.sources.filter((x) => x.error);
+    toast(
+      failed.length
+        ? `Updated, but ${failed.map((x) => x.name).join(", ")} failed: ${failed[0].error}`
+        : `Threat lists updated: ${s.bad_ips.toLocaleString()} bad IPs, ${s.bad_domains.toLocaleString()} bad domains.`,
+      failed.length > 0
+    );
     await refreshStatus();
-    loadNetwork();
   })
 );
 

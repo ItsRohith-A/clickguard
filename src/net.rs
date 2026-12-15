@@ -186,12 +186,12 @@ pub fn classify(name: &str, path: &str, ip: &IpAddr, port: u16, domain: Option<&
     let writable = user_writable(path);
     let untrusted = writable && signed != Some(true);
 
-    if intel::is_bad_ip(ip) {
-        bump(Severity::Critical, "IP is on the abuse.ch botnet C2 blocklist".into(), &mut sev, &mut why);
+    if let Some((source, s)) = intel::ip_hit(ip) {
+        bump(s, format!("IP is on the {source} threat list"), &mut sev, &mut why);
     }
     if let Some(d) = domain {
         if intel::is_bad_domain(d) {
-            bump(Severity::Critical, format!("{d} is on the URLhaus malware list"), &mut sev, &mut why);
+            bump(Severity::Critical, format!("{d} is on a malware/phishing threat list"), &mut sev, &mut why);
         }
         if let Some(c) = channel_for(d) {
             if !browser && !c.owners.contains(&name.as_str()) {

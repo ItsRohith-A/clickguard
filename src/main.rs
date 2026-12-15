@@ -170,7 +170,13 @@ fn main() -> anyhow::Result<()> {
         }
         Cmd::Intel => {
             let s = intel::update()?;
-            println!("abuse.ch lists: {} C2 IPs, {} malware hosts (updated {})", s.bad_ips, s.bad_domains, s.updated.unwrap_or_default());
+            for src in &s.sources {
+                match &src.error {
+                    Some(e) => println!("[FAILED] {}: {e}", src.name),
+                    None => println!("[ok]     {}: {} entries", src.name, src.entries),
+                }
+            }
+            println!("Total: {} bad IPs, {} bad domains.", s.bad_ips, s.bad_domains);
             Ok(())
         }
         Cmd::Baseline => {
