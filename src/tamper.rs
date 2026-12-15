@@ -26,7 +26,9 @@ pub struct Baseline {
     pub proxy: String,
     pub root_certs: Vec<String>,
     pub services: Vec<String>,
-    pub defender_exclusions: Vec<String>,
+    /// None = baseline was taken without admin, so exclusions were never seen.
+    #[serde(default)]
+    pub defender_exclusions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -98,7 +100,7 @@ fn to_baseline(c: &Current) -> Baseline {
         proxy: proxy_sig(c),
         root_certs: c.root_certs.iter().map(|r| r.0.clone()).collect(),
         services: c.services.iter().map(|s| s.0.clone()).collect(),
-        defender_exclusions: c.defender_exclusions.clone().unwrap_or_default(),
+        defender_exclusions: c.defender_exclusions.clone(),
     }
 }
 
@@ -110,7 +112,14 @@ pub fn accept_baseline() -> anyhow::Result<()> {
 }
 
 fn load_or_create_baseline(c: &Current) -> (Baseline, bool) {
-    if let Some(b) = std::fs::read_to_string(baseline_path()).ok().and_then(|s| serde_json::from_str(&s).ok()) {
+    if let Some(mut b) = std::fs::read_to_string(baseline_path()).ok().and_then(|s| serde_json::from_str::<Baseline>(&s).ok()) {
+        // Baseline from a non-admin run never saw Defender exclusions: adopt the
+        // current ones instead of calling every old exclusion "NEW".
+        // (Older baselines stored [] for "not seen".)
+        if b.defender_exclusions.as_ref().map_or(true, |v| v.is_empty()) && c.defender_exclusions.is_some() {
+            b.defender_exclusions = c.defender_exclusions.clone();
+            let _ = std::fs::write(baseline_path(), serde_json::to_string_pretty(&b).unwrap_or_default());
+        }
         return (b, false);
     }
     let b = to_baseline(c);
@@ -257,7 +266,7 @@ pub fn check(f: &mut Vec<Finding>) {
 
     // Defender exclusions (visible only as admin)
     if let Some(ex) = &c.defender_exclusions {
-        let known: HashSet<&String> = base.defender_exclusions.iter().collect();
+        let known: HashSet<&String> = base.defender_exclusions.iter().flatten().collect();
         for e in ex {
             let new = !fresh && !known.contains(e);
             let (kind, value) = e.split_once(':').unwrap_or(("path", e));
@@ -286,6 +295,13 @@ pub fn check(f: &mut Vec<Finding>) {
             let p = path.to_lowercase();
             let bad = crate::net::user_writable(&p)
                 || ["powershell", "cmd.exe /c", "mshta", "wscript", "cscript", "rundll32", "deno"].iter().any(|x| p.contains(x));
+            // Windows Update adds built-in services (svchost groups, System32 drivers) regularly.
+            let windows = p.starts_with(r"c:\windows\system32\svchost.exe")
+                || p.starts_with(r"\systemroot\system32\")
+                || p.starts_with(r"system32\drivers\");
+            if !bad && windows {
+                continue;
+            }
             f.push(Finding {
                 severity: if bad { Severity::High } else { Severity::Low },
                 area: "tamper",

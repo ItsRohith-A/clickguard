@@ -221,9 +221,9 @@ pub fn classify(name: &str, path: &str, ip: &IpAddr, port: u16, domain: Option<&
         }
     }
     if writable {
-        if signed == Some(true) {
-            bump(Severity::Low, "signed program running from a user folder".into(), &mut sev, &mut why);
-        } else {
+        // Validly signed apps in AppData (VS Code, Discord, Claude, Teams...) are normal;
+        // abused signed tools like deno.exe are caught as script hosts above.
+        if signed != Some(true) {
             bump(Severity::High, "unsigned program from Temp/Downloads/AppData went online".into(), &mut sev, &mut why);
         }
     }
