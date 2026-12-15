@@ -263,23 +263,75 @@ function renderScanResults({ findings = [], malware_ran = false }) {
       if (!ok) return;
 
       const withDefender = $("#c-defender-after").checked;
-      await setBusy(btn, withDefender ? "Cleaning & scanning…" : "Cleaning…", async () => {
+      let cleaned = false;
+      // Clean first (seconds) and show the report; the Defender scan (minutes) runs after,
+      // with its own progress line, so the button never spins for the whole scan.
+      await setBusy(btn, "Cleaning…", async () => {
         try {
-          const report = await api.runClean(indices, withDefender);
-          renderCleanReport(report);
+          const report = await api.runClean(indices, false);
+          renderCleanReport(report, withDefender);
+          cleaned = true;
           if (typeof onCleanedCb === "function") {
             onCleanedCb();
           }
-          refreshScanDefender();
         } catch (err) {
           showError(err, isAdminState);
         }
       });
+      if (cleaned && withDefender) runPostCleanDefenderScan();
     });
   }
 }
 
-function renderCleanReport(report) {
+let defenderScanRunning = false;
+
+function setDefenderScanButtons(disabled) {
+  for (const id of ["#btn-def-quick", "#btn-def-full"]) {
+    const b = $(id);
+    if (b) b.disabled = disabled;
+  }
+}
+
+async function runPostCleanDefenderScan() {
+  const box = $("#clean-def-progress");
+  if (!box) return;
+  if (defenderScanRunning) {
+    box.innerHTML = `<div class="banner info"><div class="banner-body">${icons.infoCircle}<div>A Defender scan is already running. Its result will appear under Microsoft Defender scans.</div></div></div>`;
+    return;
+  }
+  defenderScanRunning = true;
+  setDefenderScanButtons(true);
+  const started = Date.now();
+  const render = () => {
+    const mins = Math.floor((Date.now() - started) / 60000);
+    box.innerHTML = `<div class="banner info"><div class="banner-body"><span class="spinner" aria-hidden="true"></span><div><strong>Defender quick scan running${mins ? ` (${mins} min)` : ""}…</strong><div class="small muted">Clean-up is already done. The scan usually takes 5–15 minutes; you can keep using the PC or leave this page.</div></div></div></div>`;
+  };
+  render();
+  const timer = setInterval(render, 30000);
+  try {
+    const threats = await api.defenderScan("quick");
+    const el = $("#clean-def-progress");
+    if (el) {
+      el.innerHTML = threats.length
+        ? `<div class="banner danger"><div class="banner-body">${icons.alertOctagon}<div><strong>Defender still lists active threats:</strong> ${esc(threats.map((t) => t.Name).join("; "))}</div></div></div>`
+        : `<div class="banner ok"><div class="banner-body">${icons.checkCircle}<div><strong>Defender quick scan finished:</strong> no active threats.</div></div></div>`;
+    }
+    toast(threats.length ? `Defender found ${threats.length} active threat(s).` : "Defender quick scan finished: no threats.", {
+      type: threats.length ? "err" : "ok",
+    });
+  } catch (err) {
+    const el = $("#clean-def-progress");
+    if (el) el.innerHTML = `<div class="banner warn"><div class="banner-body">${icons.alertTriangle}<div><strong>Defender scan note:</strong> ${esc(err)}</div></div></div>`;
+    showError(err, isAdminState);
+  } finally {
+    clearInterval(timer);
+    defenderScanRunning = false;
+    setDefenderScanButtons(false);
+    refreshScanDefender();
+  }
+}
+
+function renderCleanReport(report, defenderPending = false) {
   renderMalwareRanPanel(report.malware_ran);
   $("#scan-content").innerHTML = "";
   const area = $("#clean-report-area");
@@ -322,6 +374,7 @@ function renderCleanReport(report) {
       ${adminRetryHtml}
       <ul class="item-list">${itemsHtml || '<li class="muted small">No actions executed.</li>'}</ul>
       ${defHtml}
+      ${defenderPending ? '<div id="clean-def-progress"></div>' : ""}
       <div class="stack" style="gap:4px;">
         <span class="muted small">Backup saved to:</span>
         <code class="small" style="word-break:break-all;">${esc(report.backup_dir)}</code>
@@ -365,6 +418,12 @@ export async function refreshScanDefender() {
 
 async function runDefenderScanFlow(btn, kind, label) {
   const msg = $("#scan-defender-msg");
+  if (defenderScanRunning) {
+    toast("A Defender scan is already running.", { type: "info" });
+    return;
+  }
+  defenderScanRunning = true;
+  try {
   await setBusy(btn, label, async () => {
     msg.textContent = "Updating virus definitions and running Microsoft Defender scan. This can take several minutes…";
     try {
@@ -385,6 +444,9 @@ async function runDefenderScanFlow(btn, kind, label) {
       showError(err, isAdminState);
     }
   });
+  } finally {
+    defenderScanRunning = false;
+  }
 }
 
 async function triggerOfflineScan() {
