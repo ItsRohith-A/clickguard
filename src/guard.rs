@@ -116,6 +116,10 @@ pub fn start(cfg: Config) -> anyhow::Result<()> {
             std::thread::spawn(tripwire::run);
             std::thread::spawn(tamper_watch);
             std::thread::spawn(persistence_watch);
+            crate::secrets::broker::start();
+            std::thread::spawn(|| {
+                let _ = crate::secrets::run::cleanup_stale_mounts();
+            });
         }
     }
     set(cfg);

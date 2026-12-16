@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 
 import { api, errText, isAdminError } from "./ipc";
-import type { CleanReport, GuardConfig, IncidentList, ProcScan, ScanResult, Status } from "./types";
+import type { AclInfo, CleanReport, GuardConfig, IncidentList, ProcScan, ScanResult, SecretScan, Status, UnlockState, VaultProject } from "./types";
 
-export type Page = "incidents" | "overview" | "processes" | "network" | "scan" | "protection" | "activity" | "tools";
+export type Page = "incidents" | "overview" | "processes" | "network" | "secrets" | "scan" | "protection" | "activity" | "tools";
 
 export interface Toast {
   id: number;
@@ -75,6 +75,17 @@ interface AppStore {
   procScanning: boolean;
   scanProcesses: () => Promise<void>;
 
+  secretsScan: SecretScan | null;
+  secretsScanning: boolean;
+  scanSecrets: () => Promise<void>;
+  updateSecretAcl: (path: string, acl: AclInfo) => void;
+  removeSecretFile: (path: string) => void;
+
+  vaultProjects: VaultProject[];
+  refreshVaultProjects: () => Promise<void>;
+  setVaultUnlockState: (v: UnlockState) => void;
+  lockVault: () => Promise<void>;
+
   scan: ScanResult | null;
   scanning: boolean;
   cleanReport: CleanReport | null;
@@ -88,7 +99,7 @@ interface AppStore {
   setDefenderStopRequested: (v: boolean) => void;
 }
 
-const PAGES: Page[] = ["incidents", "overview", "processes", "network", "scan", "protection", "activity", "tools"];
+const PAGES: Page[] = ["incidents", "overview", "processes", "network", "secrets", "scan", "protection", "activity", "tools"];
 
 /** `?page=processes` opens on that page (deep link; also used for UI previews). */
 function initialPage(): Page {
@@ -233,6 +244,67 @@ export const useApp = create<AppStore>((set, get) => ({
       get().fail("Process scan failed", err);
     } finally {
       set({ procScanning: false });
+    }
+  },
+
+  secretsScan: null,
+  secretsScanning: false,
+  scanSecrets: async () => {
+    if (get().secretsScanning) return;
+    set({ secretsScanning: true });
+    try {
+      set({ secretsScan: await api.secretsScan() });
+    } catch (err) {
+      get().fail("Secret scan failed", err);
+    } finally {
+      set({ secretsScanning: false });
+    }
+  },
+  updateSecretAcl: (path, acl) =>
+    set((s) => {
+      if (!s.secretsScan) return s;
+      return {
+        secretsScan: {
+          ...s.secretsScan,
+          files: s.secretsScan.files.map((f) => (f.path === path ? { ...f, acl } : f)),
+        },
+      };
+    }),
+  removeSecretFile: (path) =>
+    set((s) => {
+      if (!s.secretsScan) return s;
+      const files = s.secretsScan.files.filter((f) => f.path !== path);
+      return {
+        secretsScan: {
+          ...s.secretsScan,
+          files,
+          total: files.length,
+          critical: files.filter((f) => f.risk === "Critical").length,
+          high: files.filter((f) => f.risk === "High").length,
+          medium: files.filter((f) => f.risk === "Medium").length,
+        },
+      };
+    }),
+
+  vaultProjects: [],
+  refreshVaultProjects: async () => {
+    try {
+      const vaultProjects = await api.secretsProjects();
+      set({ vaultProjects });
+    } catch {
+      // ignore if unavailable
+    }
+  },
+  setVaultUnlockState: (vault) =>
+    set((s) => (s.status ? { status: { ...s.status, vault } } : s)),
+  lockVault: async () => {
+    try {
+      const vault = await api.secretsLock();
+      get().setVaultUnlockState(vault);
+      await get().refreshVaultProjects();
+      get().toast({ kind: "info", title: "Vault locked" });
+    } catch (err) {
+      get().fail("Could not lock vault", err);
     }
   },
 

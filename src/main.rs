@@ -1,6 +1,8 @@
 use clap::{Parser, Subcommand};
 use clickguard::rules::{self, Severity};
-use clickguard::{clean, defender, firewall, guard, harden, intel, net, scan, store, tamper, tripwire};
+use clickguard::{clean, defender, firewall, guard, harden, intel, net, scan, secrets, store, tamper, tripwire};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(name = "clickguard", version, about = "Protects Windows against ClickFix / fake-CAPTCHA paste-and-run malware")]
@@ -117,11 +119,101 @@ enum Cmd {
         #[arg(long)]
         autostart: bool,
     },
+    /// Make the `clickguard` command available in every terminal (also ones already open)
+    InstallCli {
+        /// Remove the PATH entry and command link instead
+        #[arg(long)]
+        remove: bool,
+    },
     /// Undo `harden` (PowerShell logging is kept unless --logging is given)
     Unharden {
         #[arg(long)]
         logging: bool,
     },
+    /// Discover and protect plaintext secret files (.env, keys, cloud credentials)
+    Secrets {
+        #[command(subcommand)]
+        cmd: SecretsCmd,
+    },
+    /// Run a command with decrypted vault secrets injected into its environment
+    Run {
+        /// Vault project id or name (defaults to .clickguard.json in cwd or parents)
+        #[arg(long)]
+        project: Option<String>,
+        /// Comma-separated list of key names to inject
+        #[arg(long, value_delimiter = ',')]
+        only: Option<Vec<String>>,
+        /// Temporarily mount a user-only .env file for tools that require a file on disk
+        #[arg(long)]
+        mount: Option<PathBuf>,
+        /// Command and arguments to run (after `--`)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SecretsCmd {
+    /// Scan configured roots (or --root, or --staged for git pre-commit) for plaintext secret files
+    Scan {
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+        /// Scan a specific folder instead of configured roots (repeatable)
+        #[arg(long)]
+        root: Vec<String>,
+        /// Scan staged git changes in the current repository (for pre-commit hook)
+        #[arg(long)]
+        staged: bool,
+    },
+    /// Manage the git pre-commit secret-scanning hook
+    Hook {
+        #[arg(value_parser = ["install", "remove", "status"])]
+        action: String,
+    },
+    /// Import a .env file into the encrypted vault and replace it with a stub
+    Import {
+        path: PathBuf,
+        /// Require a passphrase in addition to Windows DPAPI
+        #[arg(long)]
+        strict: bool,
+        /// Conflict resolution when merging into an existing project vault (vault or file)
+        #[arg(long, value_parser = ["vault", "file"], default_value = "vault")]
+        prefer: String,
+    },
+    /// Restore the plaintext .env file from the vault
+    Restore {
+        /// Vault project id or name (defaults to .clickguard.json in cwd or parents)
+        project: Option<String>,
+        /// Delete the encrypted vault file and .clickguard.json after restoring
+        #[arg(long)]
+        delete_vault: bool,
+    },
+    /// List vault projects (or masked keys for --project)
+    List {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Decrypt and print one key value (prompts for passphrase in strict mode)
+    Get {
+        project: String,
+        key: String,
+    },
+    /// Set or update one key in the vault (reads value from stdin or hidden prompt)
+    Set {
+        project: String,
+        key: String,
+        /// Read the secret value from stdin instead of prompting interactively
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Delete a key from a vault project
+    Rm {
+        project: String,
+        key: String,
+    },
+    /// Clear in-memory unlocked keys (note: GUI unlock cache is locked from the app)
+    Lock,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -227,6 +319,7 @@ fn main() -> anyhow::Result<()> {
             let all = !(run_dialog || logging || autostart);
             let auto_cmd = if all || autostart {
                 let exe = harden::install_cli_copy()?;
+                let _ = harden::install_cli_command();
                 // conhost --headless keeps the guard running without a console window.
                 Some(format!("conhost.exe --headless \"{}\" watch", exe.display()))
             } else {
@@ -235,9 +328,22 @@ fn main() -> anyhow::Result<()> {
             harden::print_steps(&harden::apply(all || run_dialog, all || logging, auto_cmd));
             Ok(())
         }
+        Cmd::InstallCli { remove } => {
+            if remove {
+                harden::print_steps(&harden::remove_cli_command());
+            } else {
+                harden::print_steps(&harden::install_cli_command()?);
+                println!("Try it in any terminal:  clickguard run -- npm run dev");
+            }
+            Ok(())
+        }
         Cmd::Unharden { logging } => {
             harden::print_steps(&harden::revert(true, logging, true));
             Ok(())
+        }
+        Cmd::Secrets { cmd } => handle_secrets_cmd(cmd),
+        Cmd::Run { project, only, mount, cmd } => {
+            std::process::exit(secrets::run::run_command(project, only, mount, cmd)?)
         }
     }
 }
@@ -261,4 +367,138 @@ fn watch(cfg: guard::Config) -> anyhow::Result<()> {
 
 fn on(b: bool) -> &'static str {
     if b { "on" } else { "off" }
+}
+
+fn cli_unlock(vf: &secrets::vault::VaultFile) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    match vf.mode {
+        secrets::vault::VaultMode::Standard => secrets::vault::unwrap_data_key(vf, None),
+        secrets::vault::VaultMode::Strict => {
+            let pass = secrets::import::prompt_passphrase(&format!("Passphrase for '{}': ", vf.name))?;
+            secrets::vault::unwrap_data_key(vf, Some(pass.as_str()))
+        }
+    }
+}
+
+fn handle_secrets_cmd(cmd: SecretsCmd) -> anyhow::Result<()> {
+    match cmd {
+        SecretsCmd::Scan { json, root, staged } => secrets::discover::run_cli(json, root, staged),
+        SecretsCmd::Hook { action } => secrets::discover::hook_command(&action),
+        SecretsCmd::Import { path, strict, prefer } => {
+            let mode = if strict {
+                secrets::vault::VaultMode::Strict
+            } else {
+                secrets::vault::VaultMode::Standard
+            };
+            let pass = if strict {
+                let p1 = secrets::import::prompt_passphrase("New vault passphrase: ")?;
+                anyhow::ensure!(!p1.is_empty(), "passphrase cannot be empty");
+                let p2 = secrets::import::prompt_passphrase("Confirm passphrase: ")?;
+                anyhow::ensure!(p1.as_str() == p2.as_str(), "passphrases did not match");
+                Some(p1)
+            } else {
+                None
+            };
+            let pref = if prefer == "file" {
+                secrets::import::ConflictPrefer::File
+            } else {
+                secrets::import::ConflictPrefer::Vault
+            };
+            let res = secrets::import::import_env(&path, mode, pass, Some(pref), None, false, false)?;
+            println!(
+                "{} {} key(s) into vault '{}' ({}) at {}",
+                if res.merged { "Merged" } else { "Protected" },
+                res.key_count,
+                res.project_name,
+                res.project_id,
+                res.project_root
+            );
+            println!("Replaced {} with a ClickGuard stub.", path.display());
+            if !res.gitignore_added.is_empty() {
+                println!("Added to .gitignore: {}", res.gitignore_added.join(", "));
+            }
+            println!("Note: SSDs and backups may retain prior copies. Rotate keys that were ever committed or synced.");
+            Ok(())
+        }
+        SecretsCmd::Restore { project, delete_vault } => {
+            let vf = secrets::run::resolve_project(project.as_deref())?;
+            let pass = if vf.mode == secrets::vault::VaultMode::Strict {
+                Some(secrets::import::prompt_passphrase(&format!("Passphrase for '{}': ", vf.name))?)
+            } else {
+                None
+            };
+            let dest = secrets::import::restore_project(Some(&vf.project_id), pass, delete_vault)?;
+            println!(
+                "Restored plaintext file: {}{}",
+                dest.display(),
+                if delete_vault { " (vault deleted)" } else { " (vault kept)" }
+            );
+            Ok(())
+        }
+        SecretsCmd::List { project } => {
+            if let Some(p) = project {
+                let vf = secrets::run::resolve_project(Some(&p))?;
+                let dk = cli_unlock(&vf)?;
+                let payload = secrets::vault::decrypt_with_key(&vf, &dk)?;
+                println!("{} ({}, {:?}):", vf.name, vf.project_id, vf.mode);
+                for e in &payload.entries {
+                    println!("  {:<28} {}", e.key, secrets::patterns::mask_value(e.value.as_str()));
+                }
+            } else {
+                let projects = secrets::vault::list_projects();
+                if projects.is_empty() {
+                    println!("No vault projects yet. Run `clickguard secrets import <path>` to protect a .env file.");
+                    return Ok(());
+                }
+                for p in projects {
+                    println!(
+                        "{}  {:<18} {:?}  {} key(s)  {}",
+                        p.project_id, p.name, p.mode, p.key_count, p.root
+                    );
+                }
+            }
+            Ok(())
+        }
+        SecretsCmd::Get { project, key } => {
+            let vf = secrets::run::resolve_project(Some(&project))?;
+            let dk = cli_unlock(&vf)?;
+            let payload = secrets::vault::decrypt_with_key(&vf, &dk)?;
+            let entry = payload
+                .entries
+                .iter()
+                .find(|e| e.key == key)
+                .ok_or_else(|| anyhow::anyhow!("key '{key}' not found"))?;
+            println!("{}", entry.value.as_str());
+            Ok(())
+        }
+        SecretsCmd::Set { project, key, stdin } => {
+            let vf = secrets::run::resolve_project(Some(&project))?;
+            let dk = cli_unlock(&vf)?;
+            let val = if stdin {
+                let mut raw = Zeroizing::new(String::new());
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
+                Zeroizing::new(raw.trim_end_matches(['\r', '\n']).to_string())
+            } else {
+                secrets::import::prompt_passphrase(&format!("Value for {key}: "))?
+            };
+            secrets::vault::cache_unlocked_key(&vf.project_id, dk);
+            secrets::vault::set_key(&vf.project_id, &key, val)?;
+            secrets::vault::lock_all();
+            println!("Updated {key} in '{}'.", vf.name);
+            Ok(())
+        }
+        SecretsCmd::Rm { project, key } => {
+            let vf = secrets::run::resolve_project(Some(&project))?;
+            let dk = cli_unlock(&vf)?;
+            secrets::vault::cache_unlocked_key(&vf.project_id, dk);
+            secrets::vault::delete_key(&vf.project_id, &key)?;
+            secrets::vault::lock_all();
+            println!("Removed {key} from '{}'.", vf.name);
+            Ok(())
+        }
+        SecretsCmd::Lock => {
+            secrets::vault::lock_all();
+            println!("Vault keys cleared.");
+            Ok(())
+        }
+    }
 }

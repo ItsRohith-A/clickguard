@@ -8,6 +8,14 @@ use std::io::Write;
 use std::path::PathBuf;
 
 pub fn data_dir() -> PathBuf {
+    // Unit tests never touch the real %LOCALAPPDATA%\clickguard (vaults, event log, config).
+    #[cfg(test)]
+    {
+        let dir = std::env::temp_dir().join(format!("clickguard-test-data-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
+    #[allow(unreachable_code)]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -44,6 +52,9 @@ pub struct EventMeta {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    /// Key names affected by a secret-read / vault event (never secret values).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
     /// What ClickGuard did: killed, blocked, restored, quarantined…
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,

@@ -2,6 +2,9 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 
 import type {
+  AclInfo,
+  ApprovalDecision,
+  ApprovedCommand,
   CleanReport,
   Conn,
   DefenderInfo,
@@ -12,14 +15,22 @@ import type {
   GuardState,
   HardenStep,
   Hit,
+  ImportResult,
   IncidentList,
   IncidentStatus,
-  StepResult,
   IntelStatus,
+  MaskedKey,
+  PendingApproval,
   ProcScan,
   ScanResult,
+  SecretScan,
+  SecretsSettings,
   Status,
+  StepResult,
   TripwireInfo,
+  UnlockState,
+  VaultProject,
+  WatchStatus,
 } from "./types";
 
 // `pnpm web:dev` in a plain browser has no Tauri backend: serve demo data so the UI can be
@@ -61,6 +72,7 @@ export const api = {
   incidentsList: () => invoke<IncidentList>("incidents_list"),
   incidentContain: (id: string) => invoke<StepResult[]>("incident_contain", { id }),
   incidentSetStatus: (id: string, status: IncidentStatus) => invoke<void>("incident_set_status", { id, status }),
+  incidentSetRotated: (id: string, key: string, rotated: boolean) => invoke<void>("incident_set_rotated", { id, key, rotated }),
 
   processScan: () => invoke<ProcScan>("process_scan"),
   processKill: (pid: number) => invoke<void>("process_kill", { pid }),
@@ -88,4 +100,39 @@ export const api = {
   allowlistGet: () => invoke<string[]>("allowlist_get"),
   allowlistAdd: (domain: string) => invoke<string[]>("allowlist_add", { domain }),
   allowlistRemove: (domain: string) => invoke<string[]>("allowlist_remove", { domain }),
+
+  secretsScan: () => invoke<SecretScan>("secrets_scan"),
+  secretsRootsGet: () => invoke<string[]>("secrets_roots_get"),
+  secretsRootsSet: (roots: string[]) => invoke<string[]>("secrets_roots_set", { roots }),
+  secretsRestrict: (path: string) => invoke<AclInfo>("secrets_restrict", { path }),
+  secretsUnrestrict: (path: string) => invoke<AclInfo>("secrets_unrestrict", { path }),
+  secretsIgnore: (path: string) => invoke<void>("secrets_ignore", { path }),
+
+  secretsProjects: () => invoke<VaultProject[]>("secrets_projects"),
+  secretsKeys: (project: string) => invoke<MaskedKey[]>("secrets_keys", { project }),
+  secretsReveal: (project: string, key: string) => invoke<string>("secrets_reveal", { project, key }),
+  secretsCopy: (project: string, key: string) => invoke<void>("secrets_copy", { project, key }),
+  secretsSet: (project: string, key: string, value: string) => invoke<void>("secrets_set", { project, key, value }),
+  secretsDelete: (project: string, key: string) => invoke<void>("secrets_delete", { project, key }),
+  secretsImport: (
+    path: string,
+    strict: boolean,
+    passphrase: string | null,
+    resolutions?: Record<string, "vault" | "file">,
+  ) => invoke<ImportResult>("secrets_import", { path, strict, passphrase, resolutions: resolutions ?? null }),
+  secretsRestore: (project: string, deleteVault: boolean, passphrase?: string | null) =>
+    invoke<string>("secrets_restore", { project, deleteVault, passphrase: passphrase ?? null }),
+  secretsUnlock: (project: string, passphrase?: string | null) => invoke<UnlockState>("secrets_unlock", { project, passphrase: passphrase ?? null }),
+  secretsLock: () => invoke<UnlockState>("secrets_lock"),
+  secretsSettingsGet: () => invoke<SecretsSettings>("secrets_settings_get"),
+  secretsSettingsSet: (autoLockMinutes: number) => invoke<SecretsSettings>("secrets_settings_set", { autoLockMinutes }),
+  secretsWatchStatus: () => invoke<WatchStatus>("secrets_watch_status"),
+  secretsDecoysSet: (on: boolean) => invoke<WatchStatus>("secrets_decoys_set", { on }),
+  secretsApprovals: () => invoke<PendingApproval[]>("secrets_approvals"),
+  secretsApprove: (id: string, decision: ApprovalDecision) => invoke<void>("secrets_approve", { id, decision }),
+  secretsApprovedList: () => invoke<ApprovedCommand[]>("secrets_approved_list"),
+  secretsApprovedClear: (project?: string | null) => invoke<void>("secrets_approved_clear", { project: project ?? null }),
+  secretsHelloAvailable: () => invoke<boolean>("secrets_hello_available"),
+  secretsHelloEnable: (project: string) => invoke<void>("secrets_hello_enable", { project }),
+  secretsUnlockHello: (project: string) => invoke<UnlockState>("secrets_unlock_hello", { project }),
 };

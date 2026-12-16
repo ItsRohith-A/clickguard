@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { CommandPalette, ConfirmDialog, Sidebar, ThemePanel, Toasts, TopBar } from "./components/Shell";
+import { ApprovalDialog, CommandPalette, ConfirmDialog, Sidebar, ThemePanel, Toasts, TopBar } from "./components/Shell";
 import { useApp } from "./lib/store";
 import { Activity } from "./pages/Activity";
 import { Incidents } from "./pages/Incidents";
@@ -9,6 +9,7 @@ import { Overview } from "./pages/Overview";
 import { Processes } from "./pages/Processes";
 import { Protection } from "./pages/Protection";
 import { Scan } from "./pages/Scan";
+import { Secrets } from "./pages/Secrets";
 import { Tools } from "./pages/Tools";
 
 const PAGES = {
@@ -16,6 +17,7 @@ const PAGES = {
   overview: Overview,
   processes: Processes,
   network: Network,
+  secrets: Secrets,
   scan: Scan,
   protection: Protection,
   activity: Activity,
@@ -69,6 +71,7 @@ export function App() {
       </div>
       <Toasts />
       <ConfirmDialog />
+      <ApprovalDialog />
       <CommandPalette />
       <ThemePanel />
     </div>

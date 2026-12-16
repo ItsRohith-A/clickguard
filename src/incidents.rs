@@ -97,6 +97,12 @@ pub enum Status {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RotationItem {
+    pub key: String,
+    pub rotated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Incident {
     pub id: String,
     pub title: String,
@@ -117,6 +123,7 @@ pub struct Incident {
     pub edges: Vec<Edge>,
     pub assets: Vec<Asset>,
     pub recommendation: Option<Recommendation>,
+    pub rotation_keys: Vec<RotationItem>,
     /// How sure the rules are that this is malicious (0–100).
     pub confidence: u8,
 }
@@ -157,6 +164,8 @@ struct Saved {
     status: Option<Status>,
     contained_at: Option<String>,
     resolved_at: Option<String>,
+    #[serde(default)]
+    rotated: HashMap<String, bool>,
 }
 
 fn state_path() -> std::path::PathBuf {
@@ -336,6 +345,15 @@ fn technique(rule_or_kind: &str) -> Option<Technique> {
     if r == "cred-read" {
         return t("T1555.003", "Credentials from Web Browsers");
     }
+    if r == "secret-read-key" || r.contains("private-key") {
+        return t("T1552.004", "Unsecured Credentials: Private Keys");
+    }
+    if r == "secret-read" || r.contains("secret-file") {
+        return t("T1552.001", "Unsecured Credentials: Credentials In Files");
+    }
+    if r.contains("password-store") {
+        return t("T1555", "Credentials from Password Stores");
+    }
     if r == "clipper" {
         return t("T1115", "Clipboard Data");
     }
@@ -446,7 +464,13 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
 
     // ---------------- title + summary
     let n = evs.len();
-    let (title, summary) = if has("cred-read") {
+    let (title, summary) = if has("secret-read") {
+        let what: BTreeSet<String> = evs.iter().filter(|e| kind(e) == "secret-read").filter_map(|e| e.meta.target.clone()).collect();
+        (
+            format!("Secret files read by {prog_name}"),
+            format!("{prog_name} read {} — treat these keys as exposed.", what.into_iter().take(3).collect::<Vec<_>>().join(", ")),
+        )
+    } else if has("cred-read") {
         let what: BTreeSet<String> = evs.iter().filter(|e| kind(e) == "cred-read").filter_map(|e| e.meta.target.clone()).collect();
         (
             format!("Credential theft attempt by {prog_name}"),
@@ -590,11 +614,20 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
             edges.push(Edge { from: proc_id.clone(), to: id, label: if *count > 1 { format!("connects ×{count}") } else { "connects".into() } });
         }
     }
-    // Credential stores / tampered settings / persistence targets.
+    // Credential stores / secret files / tampered settings / persistence targets.
     let mut targets: Vec<(String, &'static str, usize)> = Vec::new();
-    for e in evs.iter().filter(|e| matches!(kind(e), "cred-read" | "tamper" | "persistence" | "clipper" | "evasion")) {
-        let Some(t) = e.meta.target.clone() else { continue };
-        let k = if kind(e) == "cred-read" || kind(e) == "clipper" { "target" } else { "setting" };
+    for e in evs.iter().filter(|e| matches!(kind(e), "cred-read" | "secret-read" | "tamper" | "persistence" | "clipper" | "evasion")) {
+        let Some(raw_t) = e.meta.target.clone() else { continue };
+        let t = if kind(e) == "secret-read" {
+            raw_t.split(" (").next().unwrap_or(&raw_t).to_string()
+        } else {
+            raw_t
+        };
+        let k = match kind(e) {
+            "secret-read" => "secret",
+            "cred-read" | "clipper" => "target",
+            _ => "setting",
+        };
         match targets.iter_mut().find(|x| x.0 == t) {
             Some(x) => x.2 += 1,
             None => targets.push((t, k, 1)),
@@ -604,12 +637,12 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
         let id = format!("target{i}");
         let verb = match *k {
             "target" if has("clipper") => "swapped",
-            "target" => "read",
+            "target" | "secret" => "read",
             _ => "changed",
         };
         nodes.push(Node {
             id: id.clone(),
-            kind: k,
+            kind: if *k == "secret" { "target" } else { k },
             label: t.clone(),
             sub: if *count > 1 { format!("{verb} ×{count}") } else { verb.to_string() },
             state: "asset",
@@ -662,19 +695,27 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
     }
     for (t, k, count) in &targets {
         assets.push(Asset {
-            kind: if *k == "target" { "credential" } else { "setting" },
+            kind: match *k {
+                "secret" => "secret",
+                "target" => "credential",
+                _ => "setting",
+            },
             name: t.clone(),
-            sub: if *k == "target" { "credential store".into() } else { "system setting".into() },
+            sub: match *k {
+                "secret" => "secret file".into(),
+                "target" => "credential store".into(),
+                _ => "system setting".into(),
+            },
             path: None,
             pid: None,
             alive: false,
-            risk: if contained { 10 } else if *k == "target" { 70 } else { 55 },
+            risk: if contained { 10 } else if *k == "target" || *k == "secret" { 75 } else { 55 },
             tags: vec![format!("touched ×{count}")],
             state: if contained { "safe" } else { "targeted" },
-            note: if *k == "target" {
-                "Treat what's stored here as exposed: change those passwords from another device.".into()
-            } else {
-                "Review the change in Scan & Clean and undo it if you didn't make it.".into()
+            note: match *k {
+                "secret" => "Treat these keys as exposed".into(),
+                "target" => "Treat what's stored here as exposed: change those passwords from another device.".into(),
+                _ => "Review the change in Scan & Clean and undo it if you didn't make it.".into(),
             },
         });
     }
@@ -693,8 +734,53 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
         });
     }
 
+    // ---------------- rotation keys (from secret-read events + matching/active vault projects)
+    let mut rot_set: BTreeSet<String> = BTreeSet::new();
+    for e in evs.iter().filter(|e| kind(e) == "secret-read") {
+        for k in &e.meta.keys {
+            if !k.trim().is_empty() {
+                rot_set.insert(k.clone());
+            }
+        }
+    }
+    if has("secret-read") {
+        let vaults = crate::secrets::vault::list_vault_files();
+        for vf in &vaults {
+            let matches_proj = evs.iter().any(|e| {
+                e.detail.to_lowercase().contains(&vf.root.to_lowercase())
+                    || e.meta.target.as_deref().is_some_and(|t| t.to_lowercase().contains(&vf.name.to_lowercase()))
+            });
+            if matches_proj || rot_set.is_empty() {
+                for k in &vf.key_names {
+                    rot_set.insert(k.clone());
+                }
+            }
+        }
+    }
+    let rotation_keys: Vec<RotationItem> = rot_set
+        .into_iter()
+        .map(|k| {
+            let rotated = saved.and_then(|s| s.rotated.get(&k).copied()).unwrap_or(false);
+            RotationItem { key: k, rotated }
+        })
+        .collect();
+    let rotate_step = (!rotation_keys.is_empty()).then(|| {
+        let list = rotation_keys
+            .iter()
+            .take(8)
+            .map(|r| r.key.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let suffix = if rotation_keys.len() > 8 {
+            format!(" (+{} more)", rotation_keys.len() - 8)
+        } else {
+            String::new()
+        };
+        format!("Rotate: {list}{suffix}")
+    });
+
     // ---------------- recommendation
-    let recommendation = match status {
+    let mut recommendation = match status {
         Status::Resolved => None,
         Status::Contained => Some(Recommendation {
             title: "Mark as resolved".into(),
@@ -752,6 +838,11 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
             }
         }
     };
+    if let Some(step) = rotate_step {
+        if let Some(rec) = recommendation.as_mut() {
+            rec.steps.push(step);
+        }
+    }
 
     // ---------------- confidence
     let distinct = kinds.len() + techniques.len();
@@ -794,6 +885,7 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
         edges,
         assets,
         recommendation,
+        rotation_keys,
         confidence,
     }
 }
@@ -811,7 +903,7 @@ pub fn list() -> IncidentList {
     // Group High/Critical alerts by key, splitting on long gaps.
     let mut groups: Vec<(String, Vec<&Ev>)> = Vec::new();
     let mut open_by_key: HashMap<String, usize> = HashMap::new();
-    for e in events.iter().filter(|e| e.severity >= Severity::High && !is_response(e)) {
+    for e in events.iter().filter(|e| e.severity >= Severity::High && !is_response(e) && kind(e) != "secret-scan") {
         let key = key_of(e);
         if let Some(&gi) = open_by_key.get(&key) {
             let last = groups[gi].1.last().map(|x| x.time).unwrap_or(e.time);
@@ -958,6 +1050,15 @@ pub fn set_status(id: &str, status: Status) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Toggle whether an exposed key on an incident has been rotated (persisted in `incidents.json`).
+pub fn set_rotated(id: &str, key: &str, rotated: bool) -> anyhow::Result<()> {
+    let mut state = load_state();
+    let entry = state.entry(id.to_string()).or_default();
+    entry.rotated.insert(key.to_string(), rotated);
+    save_state(&state)?;
+    Ok(())
+}
+
 /// One-click containment: stop the program (if it is still the same one), block it and its
 /// high-risk servers in the firewall, quarantine its file when it lives in a user folder.
 pub fn contain(id: &str) -> anyhow::Result<Vec<StepResult>> {
@@ -1082,5 +1183,36 @@ mod tests {
         assert_eq!(e.meta.kind.as_deref(), Some("exec"));
         assert_eq!(e.meta.process.as_deref(), Some("powershell.exe"));
         assert_eq!(e.meta.pid, Some(8812));
+    }
+
+    #[test]
+    fn secret_read_incident_maps_techniques_and_rotation_list() {
+        let evs = [
+            ev(
+                0,
+                "secrets",
+                Severity::Critical,
+                EventMeta {
+                    kind: Some("secret-read".into()),
+                    process: Some("stealer.exe".into()),
+                    path: Some(r"C:\Users\x\AppData\Local\Temp\stealer.exe".into()),
+                    pid: Some(7777),
+                    target: Some(".env (AWS_SECRET_ACCESS_KEY, STRIPE_KEY)".into()),
+                    rules: vec!["secret-file".into(), "secret-read-key".into()],
+                    keys: vec!["AWS_SECRET_ACCESS_KEY".into(), "STRIPE_KEY".into()],
+                    ..Default::default()
+                },
+            ),
+        ];
+        let refs: Vec<&Ev> = evs.iter().collect();
+        let inc = build("p:stealer", &refs, &[], None);
+        assert_eq!(inc.title, "Secret files read by stealer.exe");
+        assert!(inc.techniques.iter().any(|t| t.id == "T1552.001"));
+        assert!(inc.techniques.iter().any(|t| t.id == "T1552.004"));
+        assert!(inc.assets.iter().any(|a| a.kind == "secret" && a.note == "Treat these keys as exposed"));
+        let steps = &inc.recommendation.as_ref().unwrap().steps;
+        assert!(steps.iter().any(|s| s.starts_with("Rotate: AWS_SECRET_ACCESS_KEY, STRIPE_KEY")));
+        assert_eq!(inc.rotation_keys.len(), 2);
+        assert!(!inc.rotation_keys[0].rotated);
     }
 }

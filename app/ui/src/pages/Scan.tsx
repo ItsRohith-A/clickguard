@@ -4,6 +4,7 @@ import {
   CircleStop,
   Eraser,
   FileWarning,
+  KeyRound,
   type LucideIcon,
   Power,
   Radar,
@@ -252,9 +253,17 @@ function FindingRow({ f, picked, onPick, open, onOpen, delay }: { f: FindingView
               <Code>{f.evidence}</Code>
             </>
           ) : null}
-          <div className="text-[12px]">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
             <span className="text-muted-foreground">Fix: </span>
-            {f.fix ?? "No automatic fix — review it by hand."}
+            {f.fix ? (
+              f.fix
+            ) : f.area === "secrets" ? (
+              <Button size="sm" variant="subtle" icon={KeyRound} onClick={() => useApp.getState().setPage("secrets")}>
+                Protect with ClickGuard Vault
+              </Button>
+            ) : (
+              "No automatic fix — review it by hand."
+            )}
           </div>
         </div>
       ) : null}

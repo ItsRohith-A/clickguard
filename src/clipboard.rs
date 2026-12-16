@@ -9,9 +9,10 @@
 use crate::rules::{self, Severity};
 use crate::store;
 use regex::Regex;
-use std::sync::LazyLock;
-use std::time::Instant;
-use std::{thread, time::Duration};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use std::thread;
 use windows_sys::Win32::System::DataExchange::{GetClipboardOwner, GetClipboardSequenceNumber};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -38,6 +39,23 @@ const CLIPBOARD_TOOLS: &[&str] = &[
     "explorer.exe", "textinputhost.exe", "ditto.exe", "clipboardfusion.exe", "1password.exe",
     "bitwarden.exe", "keepass.exe", "keepassxc.exe", "powertoys.advancedpaste.exe",
 ];
+
+static VAULT_COPIED: LazyLock<Mutex<HashMap<u64, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Mark a clipboard text hash copied from ClickGuard Vault so the clipboard guard ignores it.
+pub fn mark_vault_copy(hash: u64) {
+    let mut m = VAULT_COPIED.lock().unwrap();
+    let now = Instant::now();
+    m.retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+    m.insert(hash, now);
+}
+
+fn is_vault_copy(hash: u64) -> bool {
+    let mut m = VAULT_COPIED.lock().unwrap();
+    let now = Instant::now();
+    m.retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+    m.contains_key(&hash)
+}
 
 pub fn wallet_kind(text: &str) -> Option<&'static str> {
     let t = text.trim();
@@ -88,7 +106,7 @@ pub fn run() {
             continue;
         }
         last = h;
-        if text == WARNING {
+        if text == WARNING || is_vault_copy(h) {
             continue;
         }
 

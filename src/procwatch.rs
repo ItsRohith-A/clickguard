@@ -191,6 +191,41 @@ pub fn process_info(pid: u32) -> Option<(String, String)> {
     })
 }
 
+pub fn cmdline_for_pid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let mut sys = System::new().ok()?;
+    let p = Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[p]),
+        true,
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+    );
+    sys.process(p).map(cmdline).filter(|s| !s.is_empty())
+}
+
+/// Return `(pid, name, exe_path)` for `pid` and up to 4 ancestors (for broker inspection).
+pub fn parent_chain_for_pid(pid: u32) -> Vec<(u32, String, String)> {
+    let Some(sys) = snapshot() else { return vec![] };
+    let mut chain = Vec::new();
+    let mut cur = Some(Pid::from_u32(pid));
+    let mut seen = HashSet::new();
+    while let Some(p) = cur {
+        if chain.len() >= 5 || !seen.insert(p) {
+            break;
+        }
+        let Some(pr) = sys.process(p) else { break };
+        chain.push((
+            p.as_u32(),
+            pr.name().to_string_lossy().to_string(),
+            pr.exe().map(|e| e.display().to_string()).unwrap_or_default(),
+        ));
+        cur = pr.parent();
+    }
+    chain
+}
+
 pub fn kill_pid_tree(pid: u32) -> bool {
     let Some(sys) = snapshot() else { return false };
     let pid = Pid::from_u32(pid);

@@ -13,7 +13,9 @@ import {
   Cpu,
   Globe2,
   Info,
+  KeyRound,
   LayoutDashboard,
+  Lock,
   type LucideIcon,
   Moon,
   Radar,
@@ -30,6 +32,7 @@ import { api } from "../lib/ipc";
 import { cx, fmtNum, fmtTime } from "../lib/format";
 import { type Page, useApp } from "../lib/store";
 import { THEMES, setThemeId, setThemePref, useResolvedTheme } from "../lib/theme";
+import type { ApprovalDecision, PendingApproval } from "../lib/types";
 import { ThemePicker } from "./Appearance";
 import { Button, Drawer, IconButton, Kbd } from "./ui";
 
@@ -38,6 +41,7 @@ export const NAV: Array<{ id: Page; label: string; icon: LucideIcon; hint: strin
   { id: "overview", label: "Overview", icon: LayoutDashboard, hint: "Protection score and live status" },
   { id: "processes", label: "Processes", icon: Cpu, hint: "Scan every running process" },
   { id: "network", label: "Network", icon: Globe2, hint: "Outbound connections and firewall" },
+  { id: "secrets", label: "Secrets", icon: KeyRound, hint: "Plaintext .env files, keys and tokens" },
   { id: "scan", label: "Scan & Clean", icon: Radar, hint: "Find and remove infection traces" },
   { id: "protection", label: "Protection", icon: ShieldHalf, hint: "Layers, tripwire, hardening" },
   { id: "activity", label: "Activity", icon: Activity, hint: "Everything ClickGuard did" },
@@ -74,6 +78,7 @@ export function Sidebar() {
   const status = useApp((s) => s.status);
   const incidents = useApp((s) => s.incidents);
   const procScan = useApp((s) => s.procScan);
+  const secretsScan = useApp((s) => s.secretsScan);
   const open = useApp((s) => s.sidebarOpen);
   const setOpen = useApp((s) => s.setSidebarOpen);
   const setThemePanelOpen = useApp((s) => s.setThemePanelOpen);
@@ -94,6 +99,7 @@ export function Sidebar() {
   const badges: Partial<Record<Page, number>> = {
     incidents: incidents?.summary.open ?? 0,
     processes: procScan?.suspicious ?? 0,
+    secrets: secretsScan ? secretsScan.critical + secretsScan.high : 0,
   };
   const g = status?.guard;
   const layers = g ? [g.clipboard, g.process, g.network, g.tripwire].filter(Boolean).length : 0;
@@ -335,11 +341,20 @@ export function TopBar() {
   const selected = useApp((s) => s.selectedIncident);
   const fail = useApp((s) => s.fail);
   const setPaletteOpen = useApp((s) => s.setPaletteOpen);
+  const lockVault = useApp((s) => s.lockVault);
+  const setPage = useApp((s) => s.setPage);
   const theme = useResolvedTheme();
   const nav = NAV.find((n) => n.id === page);
   const isAdmin = status?.harden.is_admin ?? false;
   const watching = procScan?.total ?? status?.net.processes ?? 0;
   const showInc = page === "incidents" && selected && incidents?.incidents.some((i) => i.id === selected);
+  const vault = status?.vault;
+  const fmtMMSS = (secs: number | null | undefined) => {
+    if (secs === null || secs === undefined) return "session";
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
 
   return (
     <header className="flex h-16 shrink-0 items-center gap-4 border-b border-border px-6">
@@ -365,6 +380,26 @@ export function TopBar() {
         <span className={cx("live-dot", status?.guard.running ? "text-ok" : "text-sev-critical")} aria-hidden />
         {status?.guard.running ? `Watching ${fmtNum(watching)} processes` : "Guard stopped"}
       </span>
+      {vault?.any_unlocked ? (
+        <span className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-primary/[0.1] pr-1.5 pl-3 text-[12px] font-medium text-primary ring-1 ring-primary/25">
+          <button
+            type="button"
+            onClick={() => setPage("secrets")}
+            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap hover:underline"
+          >
+            <KeyRound className="size-3.5" aria-hidden />
+            <span className="tabular font-mono">Vault unlocked · {fmtMMSS(vault.remaining_secs)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void lockVault()}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-primary/15 px-2 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/25"
+          >
+            <Lock className="size-3" aria-hidden />
+            Lock now
+          </button>
+        </span>
+      ) : null}
       <Clock />
       <NotificationBell />
       <IconButton
@@ -476,6 +511,7 @@ export function CommandPalette() {
   const setPage = useApp((s) => s.setPage);
   const runScan = useApp((s) => s.runScan);
   const scanProcesses = useApp((s) => s.scanProcesses);
+  const scanSecrets = useApp((s) => s.scanSecrets);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -504,6 +540,7 @@ export function CommandPalette() {
       ...NAV.map((n) => ({ id: n.id, label: n.label, hint: n.hint, icon: n.icon, run: () => setPage(n.id) })),
       { id: "a-scan", label: "Run full system scan", hint: "Scan & Clean", icon: Radar, run: () => { setPage("scan"); void runScan(); } },
       { id: "a-proc", label: "Scan running processes", hint: "Processes", icon: Cpu, run: () => { setPage("processes"); void scanProcesses(); } },
+      { id: "a-secrets", label: "Scan for plaintext secrets", hint: "Secrets", icon: KeyRound, run: () => { setPage("secrets"); void scanSecrets(); } },
       { id: "t-panel", label: "Open theme panel", hint: "Appearance", icon: Palette, run: () => useApp.getState().setThemePanelOpen(true) },
       { id: "t-side", label: "Collapse or expand sidebar", hint: "Ctrl B", icon: PanelLeftClose, run: () => { const st = useApp.getState(); st.setSidebarOpen(!st.sidebarOpen); } },
       ...THEMES.map((t) => ({ id: `t-${t.id}`, label: `Theme: ${t.label}`, hint: "Appearance", icon: Palette, run: () => setThemeId(t.id) })),
@@ -513,7 +550,7 @@ export function CommandPalette() {
     ];
     const s = q.trim().toLowerCase();
     return s ? all.filter((i) => i.label.toLowerCase().includes(s) || i.hint.toLowerCase().includes(s)) : all;
-  }, [q, setPage, runScan, scanProcesses]);
+  }, [q, setPage, runScan, scanProcesses, scanSecrets]);
 
   if (!open) return null;
   const choose = (i: number) => {
@@ -568,6 +605,88 @@ export function CommandPalette() {
           ))}
           {items.length === 0 ? <li className="px-3 py-6 text-center text-[12.5px] text-muted-foreground">No matches</li> : null}
         </ul>
+      </div>
+    </div>
+  );
+}
+
+/** Approval broker modal for `clickguard run` requests. */
+export function ApprovalDialog() {
+  const status = useApp((s) => s.status);
+  const fail = useApp((s) => s.fail);
+  const toast = useApp((s) => s.toast);
+  const [queue, setQueue] = useState<PendingApproval[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const poll = () => {
+    api.secretsApprovals().then(setQueue).catch(() => {});
+  };
+
+  useEffect(() => {
+    poll();
+    const id = window.setInterval(poll, status?.pending_approvals ? 800 : 2000);
+    return () => window.clearInterval(id);
+  }, [status?.pending_approvals]);
+
+  const req = queue[0];
+  if (!req) return null;
+
+  const decide = async (decision: ApprovalDecision) => {
+    setBusy(true);
+    try {
+      await api.secretsApprove(req.id, decision);
+      setQueue((q) => q.filter((x) => x.id !== req.id));
+      toast({
+        kind: decision === "deny" ? "warn" : "ok",
+        title: decision === "deny" ? `Denied ${req.command_name}` : `Approved ${req.command_name}`,
+      });
+    } catch (err) {
+      fail("Approval decision failed", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center p-6">
+      <div className="fade-in absolute inset-0 bg-black/55 backdrop-blur-sm" aria-hidden />
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="broker-approval-title"
+        className="rise-in relative w-full max-w-lg rounded-2xl border border-border bg-popover p-6 shadow-[var(--elev-2)]"
+      >
+        <div className="flex items-start gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/25">
+            <KeyRound className="size-5" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="eyebrow">Vault access request</div>
+            <h2 id="broker-approval-title" className="mt-0.5 text-[15px] font-bold tracking-tight">
+              <span className="font-mono">{req.command_name}</span> in <span className="font-mono">{req.project_name}</span> wants {req.key_count} secret(s)
+            </h2>
+            <div className="mt-2 space-y-1 text-[12px] text-muted-foreground">
+              <div className="truncate font-mono" title={req.client_exe || req.command_path}>
+                Program: {req.client_exe || req.command_path} (PID {req.client_pid})
+              </div>
+              <div>
+                Parent: <span className="font-mono">{req.parent_name}</span> · Signature:{" "}
+                <span className={req.client_signed ? "text-ok" : "text-sev-medium"}>{req.client_signed ? "Valid" : "Unsigned"}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="mt-6 flex flex-wrap justify-end gap-2">
+          <Button variant="danger" busy={busy} onClick={() => void decide("deny")}>
+            Deny
+          </Button>
+          <Button variant="subtle" busy={busy} onClick={() => void decide("always")}>
+            Always for this command
+          </Button>
+          <Button variant="primary" busy={busy} onClick={() => void decide("once")}>
+            Allow once
+          </Button>
+        </div>
       </div>
     </div>
   );

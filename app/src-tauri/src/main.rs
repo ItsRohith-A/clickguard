@@ -1,9 +1,11 @@
 // Release builds: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clickguard::{clean, defender, firewall, guard, harden, intel, net, rules, scan, store, tamper, tripwire};
+use clickguard::{clean, defender, firewall, guard, harden, intel, net, rules, scan, secrets, store, tamper, tripwire};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Mutex;
+use zeroize::Zeroizing;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State, WindowEvent};
@@ -49,6 +51,8 @@ fn get_status(state: State<'_, AppState>) -> serde_json::Value {
         "net": net::stats(),
         "dns_live": net::ETW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
         "intel": intel::status(),
+        "vault": secrets::vault::unlock_state(),
+        "pending_approvals": secrets::broker::list_pending().len(),
     })
 }
 
@@ -214,6 +218,13 @@ async fn incident_set_status(id: String, status: clickguard::incidents::Status) 
     blocking(move || clickguard::incidents::set_status(&id, status)).await?.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn incident_set_rotated(id: String, key: String, rotated: bool) -> Result<(), String> {
+    blocking(move || clickguard::incidents::set_rotated(&id, &key, rotated))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
 // ---------- processes ----------
 
 #[tauri::command]
@@ -242,6 +253,203 @@ fn reveal_path(path: String) -> Result<(), String> {
         .arg(format!("/select,{}", p.display()))
         .spawn()
         .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+// ---------- secrets ----------
+
+#[tauri::command]
+async fn secrets_scan() -> Result<secrets::discover::SecretScan, String> {
+    blocking(|| secrets::discover::scan(None)).await
+}
+
+#[tauri::command]
+fn secrets_roots_get() -> Vec<String> {
+    secrets::discover::get_roots()
+}
+
+#[tauri::command]
+fn secrets_roots_set(roots: Vec<String>) -> Result<Vec<String>, String> {
+    secrets::discover::set_roots(roots).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_restrict(path: String) -> Result<secrets::discover::AclInfo, String> {
+    blocking(move || secrets::discover::restrict_file(std::path::Path::new(&path)))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_unrestrict(path: String) -> Result<secrets::discover::AclInfo, String> {
+    blocking(move || secrets::discover::unrestrict_file(std::path::Path::new(&path)))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_ignore(path: String) -> Result<(), String> {
+    secrets::discover::ignore_path(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_projects() -> Result<Vec<secrets::vault::VaultProjectSummary>, String> {
+    blocking(secrets::vault::list_projects).await
+}
+
+#[tauri::command]
+async fn secrets_keys(project: String) -> Result<Vec<secrets::vault::MaskedKeyView>, String> {
+    blocking(move || secrets::vault::keys_for_project(&project))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_reveal(project: String, key: String) -> Result<String, String> {
+    let val = blocking(move || secrets::vault::reveal_key(&project, &key))
+        .await?
+        .map_err(|e| e.to_string())?;
+    Ok(val.to_string())
+}
+
+#[tauri::command]
+async fn secrets_copy(project: String, key: String) -> Result<(), String> {
+    blocking(move || secrets::vault::copy_secret_with_hygiene(&project, &key))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_set(project: String, key: String, value: String) -> Result<(), String> {
+    let z = Zeroizing::new(value);
+    blocking(move || secrets::vault::set_key(&project, &key, z))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_delete(project: String, key: String) -> Result<(), String> {
+    blocking(move || secrets::vault::delete_key(&project, &key))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_import(
+    path: String,
+    strict: bool,
+    passphrase: Option<String>,
+    resolutions: Option<HashMap<String, secrets::import::ConflictPrefer>>,
+) -> Result<secrets::import::ImportResult, String> {
+    let zpass = passphrase.map(Zeroizing::new);
+    let mode = if strict {
+        secrets::vault::VaultMode::Strict
+    } else {
+        secrets::vault::VaultMode::Standard
+    };
+    blocking(move || {
+        secrets::import::import_env(
+            std::path::Path::new(&path),
+            mode,
+            zpass,
+            None,
+            resolutions,
+            true,
+            true,
+        )
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_restore(
+    project: String,
+    delete_vault: bool,
+    passphrase: Option<String>,
+) -> Result<String, String> {
+    let zpass = passphrase.map(Zeroizing::new);
+    blocking(move || secrets::import::restore_project(Some(&project), zpass, delete_vault))
+        .await?
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_unlock(project: String, passphrase: Option<String>) -> Result<secrets::vault::UnlockState, String> {
+    let zpass = passphrase.map(Zeroizing::new);
+    blocking(move || secrets::vault::unlock_project(&project, zpass))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_lock() -> secrets::vault::UnlockState {
+    secrets::vault::lock_all();
+    secrets::vault::unlock_state()
+}
+
+#[tauri::command]
+fn secrets_settings_get() -> serde_json::Value {
+    serde_json::json!({
+        "auto_lock_minutes": secrets::vault::get_auto_lock_minutes(),
+    })
+}
+
+#[tauri::command]
+fn secrets_settings_set(auto_lock_minutes: u64) -> Result<serde_json::Value, String> {
+    let mins = secrets::vault::set_auto_lock_minutes(auto_lock_minutes).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "auto_lock_minutes": mins }))
+}
+
+#[tauri::command]
+async fn secrets_watch_status() -> Result<secrets::watch::WatchStatus, String> {
+    blocking(secrets::watch::watch_status).await
+}
+
+#[tauri::command]
+async fn secrets_decoys_set(on: bool) -> Result<secrets::watch::WatchStatus, String> {
+    blocking(move || secrets::watch::set_decoys(on))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_approvals() -> Vec<secrets::broker::PendingApproval> {
+    secrets::broker::list_pending()
+}
+
+#[tauri::command]
+fn secrets_approve(id: String, decision: secrets::broker::Decision) -> Result<(), String> {
+    secrets::broker::resolve_approval(&id, decision).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_approved_list() -> Vec<secrets::discover::ApprovedCommand> {
+    secrets::broker::list_remembered()
+}
+
+#[tauri::command]
+fn secrets_approved_clear(project: Option<String>) -> Result<(), String> {
+    secrets::broker::clear_remembered(project.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_hello_available() -> Result<bool, String> {
+    blocking(secrets::vault::hello_available).await
+}
+
+#[tauri::command]
+async fn secrets_hello_enable(project: String) -> Result<(), String> {
+    blocking(move || secrets::vault::enable_hello(&project))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_unlock_hello(project: String) -> Result<secrets::vault::UnlockState, String> {
+    blocking(move || secrets::vault::unlock_with_hello(&project))
+        .await?
         .map_err(|e| e.to_string())
 }
 
@@ -351,6 +559,7 @@ fn main() {
             incidents_list,
             incident_contain,
             incident_set_status,
+            incident_set_rotated,
             process_scan,
             process_kill,
             process_quarantine,
@@ -375,8 +584,45 @@ fn main() {
             tripwire_status,
             tripwire_set,
             accept_baseline,
+            secrets_scan,
+            secrets_roots_get,
+            secrets_roots_set,
+            secrets_restrict,
+            secrets_unrestrict,
+            secrets_ignore,
+            secrets_projects,
+            secrets_keys,
+            secrets_reveal,
+            secrets_copy,
+            secrets_set,
+            secrets_delete,
+            secrets_import,
+            secrets_restore,
+            secrets_unlock,
+            secrets_lock,
+            secrets_settings_get,
+            secrets_settings_set,
+            secrets_watch_status,
+            secrets_decoys_set,
+            secrets_approvals,
+            secrets_approve,
+            secrets_approved_list,
+            secrets_approved_clear,
+            secrets_hello_available,
+            secrets_hello_enable,
+            secrets_unlock_hello,
         ])
         .setup(|app| {
+            secrets::vault::start_auto_lock_ticker();
+            secrets::vault::start_session_lock_watcher();
+            secrets::broker::start();
+            // Keep the `clickguard` command reachable from every terminal (refreshes the link
+            // after CLI updates). No-op until the CLI has been installed once.
+            std::thread::spawn(|| {
+                if clickguard::harden::installed_cli_path().is_file() {
+                    let _ = clickguard::harden::install_cli_command();
+                }
+            });
             // Start the real-time guard with the saved toggles.
             if let Err(e) = guard::start(load_settings()) {
                 *app.state::<AppState>().guard_error.lock().unwrap() = Some(e.to_string());

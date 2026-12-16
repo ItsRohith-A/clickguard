@@ -14,6 +14,7 @@ pub mod net;
 pub mod procwatch;
 pub mod rules;
 pub mod scan;
+pub mod secrets;
 pub mod store;
 pub mod tamper;
 pub mod tripwire;

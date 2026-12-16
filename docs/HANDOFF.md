@@ -92,10 +92,18 @@ It ships as:
     (sidebar "Theme" button / Ctrl+K), breadcrumb top bar with
     watching-processes pill, live clock and alerts bell, Sentra palette.
   - **Theme system** (see section 7, "Themes").
-- `cargo test -p clickguard`: 24 passed, 1 ignored (`net::debug_live_sockets`, a manual live-socket
+- **Fourth batch (2026-12-16, uncommitted, built and tested): Secret Vault (Phases 1–4 + Part A review fixes)**
+  - **Discovery (`src/secrets/patterns.rs`, `discover.rs`):** scans configurable dev/doc roots + fixed-drive project folders + well-known user credential stores, skipping build/vendor dirs anywhere and Windows/Program Files only at drive roots (so project `windows\` folders are scanned). Reads UTF-8 (BOM) and UTF-16 LE/BE files into `Zeroizing<String>`. Batched `git ls-files`/`check-ignore` and bounded (max 8 concurrent) Win32 SID-based DACL checks within a 20 s total budget. Caches `last_scan` for 24 h for `scan.rs` (`area: "secrets"`, never auto-fixed by `clean`). Enforces scan-set validation and Windows/Program Files exclusions on `restrict_file`, `unrestrict_file`, `ignore_path`.
+  - **Encrypted vault & `clickguard run` (`src/secrets/dotenv.rs`, `vault.rs`, `import.rs`, `run.rs`):** lossless dotenv parser/serializer (byte-identical on unedited lines), XChaCha20-Poly1305 per-project vaults (`%LOCALAPPDATA%\clickguard\vault\<id>.cgv`) wrapped with DPAPI (Standard) or DPAPI + Argon2id 64 MiB (Strict), atomic writes (`MoveFileExW`), `.env` stubbing + `.gitignore` updates + `.clickguard.json`, `clickguard run [--project] [--only] [--mount] -- <cmd>` with Ctrl+C forwarding and stale-mount cleanup, and app-side unlock cache with 30 s idle auto-lock ticker.
+  - **Watch & Incidents (`src/secrets/watch.rs`, `tripwire.rs`, `incidents.rs`):** decoy honeytoken files (`Documents\dev-backup\.env`, `source\old-api\.env.production`), read-tripwire targets (`TargetKind::Browser|Secret|Decoy`, Critical/High files capped at 200), reader policy ignoring verified-signed dev tools and system readers, flagging unsigned/user-folder/script-host/High+ network readers as High and 60 s multi-project sweeps or decoy reads as Critical, `secret-read` incidents with MITRE `T1552.001`/`T1552.004`/`T1555`, and a persistent per-key **Rotation checklist** in `incidents.json`.
+  - **Hardening extras (`src/secrets/broker.rs`, `vault.rs`, `clipboard.rs`, `discover.rs`):** user-DACL named-pipe approval broker (`\\.\pipe\clickguard-vault-<SID>`, `PIPE_REJECT_REMOTE_CLIENTS`) with Allow once / Always / Deny modal, Windows Hello unlock (`KeyCredentialManager` signature-derived key) with passphrase fallback, lock on Windows session lock / logoff / sleep (`WTSRegisterSessionNotification` + `WM_POWERBROADCAST`), `clickguard secrets hook install|remove|status` + `--staged` pre-commit scanning, and Windows clipboard hygiene (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadClipboardContent=0`, skipped by `clipboard.rs`).
+  - **Review fixes (Claude, same day):** broker serves only ClickGuard's own binaries (same folder, `bin\`, or parent of `bin\`; others get `Fallback`, which reveals nothing) and the CLI checks the pipe server the same way (`GetNamedPipeServerProcessId`); pipe created with `FILE_FLAG_FIRST_PIPE_INSTANCE` (squatting logged as tamper); broker requests carry the command file name only, never arguments. Windows Hello no longer stores a plain-DPAPI copy of the Strict key: the key is wrapped with Argon2id(Windows Hello `KeyCredentialManager` RSA signature of a per-vault challenge), format `hello2:`; old wraps are dropped on load. Kill + firewall on Critical secret reads only for unsigned / user-folder programs, never trusted dev tools, ClickGuard itself or signed sync/backup clients (OneDrive, Dropbox, Google Drive, iCloud, Backblaze, Veeam, Macrium); a sweep by a trusted dev tool is High, not Critical. Decoys are excluded from discovery, never overwrite or delete a non-decoy file. Session watcher uses a registered window class + hidden top-level window (sent `WM_WTSSESSION_CHANGE` and broadcast `WM_POWERBROADCAST` both reach its window procedure; tested). Unit tests use a temp data dir (`store::data_dir` under `cfg(test)`).
+  - **`clickguard install-cli [--remove]`:** copies the CLI to `%LOCALAPPDATA%\clickguard\bin`, adds that folder to the user PATH (registry type kept, `WM_SETTINGCHANGE` broadcast) and hard-links `clickguard.exe` into `%LOCALAPPDATA%\Microsoft\WindowsApps` (on PATH by default), so the command works in terminals and editors that are already open. `harden --autostart` runs it too; the app refreshes the link at startup once the CLI is installed. The broker accepts the WindowsApps path only when it is the same file (volume + file index) as the installed CLI.
+  - **Known limits:** remembered "Always" approvals live in `secrets.json`; same-user malware can edit them (and can DPAPI-decrypt Standard vaults anyway). Strict is the real boundary. Windows Hello signing prompt not yet verified on hardware.
+  - **UI:** **Secrets** page (`app/ui/src/pages/Secrets.tsx`) with Vault project cards, Project drawer (masked keys, 20 s Reveal, 30 s clearing Copy, add/edit/delete, Windows Hello, run snippet, access log, Restore), Watch panel (decoys switch, watched count, last read, admin banner, broker approvals), "Protect with Vault" modal, findings table, scan roots drawer, top-bar `"Vault unlocked · mm:ss"` pill, Protection `"Secret files"` layer, and Incidents rotation checklist.
+- `cargo test -p clickguard`: 47 passed, 1 ignored (`net::debug_live_sockets`, a manual live-socket
   dump).
-- `cargo build -p clickguard-app` builds, and the app smoke-launches (stays up and holds the guard
-  port).
+- `cargo build -p clickguard-app` builds cleanly.
 
 | Commit | What |
 |---|---|
@@ -116,28 +124,33 @@ package.json            pnpm; devDependency @tauri-apps/cli ^2 (2.13.1); scripts
 .gitignore              /target, /app/src-tauri/target, /app/src-tauri/gen, *.quarantined,
                         /node_modules, docs/HANDOFF.local.md
 src/main.rs             CLI (clap derive)
-src/lib.rs              pub mods: clean clipboard defender firewall guard harden intel net procwatch
-                        rules scan store tamper tripwire
+src/lib.rs              pub mods: clean clipboard defender firewall guard harden intel net procscan
+                        procwatch rules scan secrets store tamper tripwire util
 app/src-tauri/          Tauri shell (src/main.rs = commands + tray), tauri.conf.json, icons/,
                         capabilities/default.json (core:default), build.rs
 vite.config.ts          root app/ui, outDir app/dist, React compiler, Tailwind v4
 app/ui/                 index.html, tsconfig.json, src/main.tsx App.tsx index.css (tokens),
                         src/lib/ ipc.ts types.ts store.ts (zustand) format.ts theme.ts mock.ts (dev-only),
                         src/components/ ui.tsx (kit) Shell.tsx (sidebar, top bar, toasts, confirm, Ctrl+K),
-                        src/pages/ Overview Processes Network Scan Protection Activity Tools
+                        src/pages/ Overview Processes Network Secrets Scan Protection Activity Tools
 docs/                   HANDOFF.md, UI-REVAMP-PROMPT.md, UI-FIX-PROMPT.md, UI-FIX-PROMPT-2.md
 ```
 
-**Crates:** anyhow, arboard 3, base64 0.22, chrono, clap 4, netstat2 0.11, ferrisetw 1.2,
-notify-rust 4, regex, serde, serde_json, sysinfo 0.40 (`System::new()` returns a `Result`),
-winreg 0.56, windows-sys 0.59 (Win32_Foundation, Win32_System_DataExchange,
-Win32_UI_WindowsAndMessaging). App: tauri 2 (`tray-icon`, `custom-protocol`), tauri-build 2.
+**Crates:** anyhow, arboard 3, argon2 0.5, base64 0.22, chacha20poly1305 0.10, chrono, clap 4,
+netstat2 0.11, ferrisetw 1.2, notify-rust 4, rand_core 0.6, regex, rpassword 7, serde, serde_json,
+sysinfo 0.40 (`System::new()` returns a `Result`), winreg 0.56, windows 0.57 (`Security_Credentials_UI`),
+windows-sys 0.59 (Foundation, Security, Authorization, Cryptography, Storage_FileSystem, Console,
+DataExchange, IO, Memory, Pipes, RemoteDesktop, Threading, UI_WindowsAndMessaging), zeroize 1.
+App: tauri 2 (`tray-icon`, `custom-protocol`), tauri-build 2.
 
 **Data folder** `%LOCALAPPDATA%\clickguard\`:
 - `events.jsonl`: event log
 - `allowlist.txt`
 - `baseline.json`: tamper baseline
 - `app-settings.json`: guard Config saved by the app
+- `secrets.json`: secret scan roots, ignored paths, ACL backup index, 24 h scan cache, mounts, auto-lock setting
+- `secrets-acl/`: saved `icacls` backups before restricting files
+- `vault/`: user-only DACL folder holding `<project_id>.cgv` encrypted project vaults
 - `tripwire.json`: armed marker
 - `last_blocked.txt`
 - `intel/`: feed caches
@@ -313,6 +326,13 @@ Win32_UI_WindowsAndMessaging). App: tauri 2 (`tray-icon`, `custom-protocol`), ta
   - Steps run independently and report ok/skip/fail.
 - **store.rs:** `log_event`, threaded `notify`, allowlist, quarantine, `last_blocked`, `release`.
 
+### secrets/ (`patterns.rs`, `discover.rs`, `dotenv.rs`, `vault.rs`, `import.rs`, `run.rs`, `watch.rs`, `broker.rs`)
+- **patterns.rs:** regex + Shannon entropy (≥ 3.5, len ≥ 16) secret detection, placeholder filtering, passphrase-protected key exclusion, masking (≤ 4+4 chars and ≤ 25% of length), and `SensitiveText` (`Zeroizing<String>`, `Debug` = `"***"`).
+- **discover.rs:** configurable root walk (depth 8, ≤ 1 MiB, 20 s total budget covering walk + git + ACL), UTF-8/UTF-16 decoding, Win32 SID-based DACL inspection (`S-1-5-18`, `S-1-5-32-544`, `S-1-3-0`, current user SID), bounded ≤ 8 ACL workers, scan-set validation for `restrict_file`/`unrestrict_file`/`ignore_path`, 24 h scan cache for `scan.rs`, and `secrets hook` / `--staged` git pre-commit scanning.
+- **dotenv.rs & vault.rs:** lossless dotenv layout preservation, XChaCha20-Poly1305 AEAD (`clickguard-vault-v1:<project_id>` AAD) wrapped with DPAPI (Standard) or DPAPI + Argon2id (`m=64 MiB, t=3, p=1`, Strict), optional Windows Hello unlock (key derived from a `KeyCredentialManager` signature, not DPAPI), atomic `MoveFileExW` writes, idle auto-lock + session lock/sleep watcher (`WTSRegisterSessionNotification` + `WM_POWERBROADCAST`), and clipboard-hygiene copy (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory=0`, `CanUploadClipboardContent=0`, 30 s auto-clear, ignored by `clipboard.rs`).
+- **import.rs & run.rs:** `.env` zero-overwrite + stubbing, idempotent `.gitignore` updates, `.clickguard.json` project marker, byte-identical restore, `clickguard run` env injection (broker-first with Phase 2 fallback, `.cmd`/`.bat` resolution, Ctrl+C forwarding) and user-only `--mount` files with dead-PID cleanup on run & guard start.
+- **watch.rs & broker.rs:** decoy honeytoken files, `tripwire.rs` `TargetKind::Secret|Decoy` read auditing, trusted-dev-tool & system-reader policy, 60 s multi-project stealer sweep detection, and user-DACL named-pipe approval broker (`\\.\pipe\clickguard-vault-<SID>`, `PIPE_REJECT_REMOTE_CLIENTS`).
+
 ## 6. CLI
 
 ```
@@ -330,6 +350,15 @@ clickguard release               # put last blocked clipboard text back (asks YE
 clickguard allow <domain>
 clickguard harden [flags]        # no flags = all; skips admin-only steps when not elevated
 clickguard unharden [--logging]  # restores Win+R; PowerShell logging is kept unless --logging
+clickguard secrets scan [--json] [--root <dir>] [--staged]
+clickguard secrets hook install|remove|status
+clickguard secrets import <path> [--strict] [--prefer vault|file]
+clickguard secrets restore [<project>] [--delete-vault]
+clickguard secrets list [--project <id>]
+clickguard secrets get|set|rm <project> <key>   # set reads from stdin (--stdin) or hidden prompt
+clickguard secrets lock
+clickguard install-cli [--remove]   # `clickguard` in every terminal, no restart
+clickguard run [--project <id>] [--only K1,K2] [--mount <file>] -- <cmd> [args...]
 ```
 
 ## 7. Desktop app
@@ -354,9 +383,19 @@ clickguard unharden [--logging]  # restores Win+R; PowerShell logging is kept un
   - Defender: `defender_status`, `defender_scan({kind})`, `defender_cancel`, `defender_offline`
   - Scan and clean: `run_scan`, `run_clean({indices, defenderScan})`
   - Hardening: `apply_harden` / `revert_harden({runDialog, logging, autostart})`
-  - Incidents: `incidents_list`, `incident_contain({id})`, `incident_set_status({id,status})`
-    (status `"open"|"contained"|"resolved"`)
+  - Incidents: `incidents_list`, `incident_contain({id})`, `incident_set_status({id,status})`,
+    `incident_set_rotated({id,key,rotated})` (status `"open"|"contained"|"resolved"`)
   - Processes: `process_scan`, `process_kill({pid})`, `process_quarantine({pid,path})`, `reveal_path({path})`
+  - Secrets & Vault: `secrets_scan`, `secrets_roots_get`, `secrets_roots_set({roots})`,
+    `secrets_restrict({path})`, `secrets_unrestrict({path})`, `secrets_ignore({path})`,
+    `secrets_projects`, `secrets_keys({project})`, `secrets_reveal({project,key})`,
+    `secrets_copy({project,key})`, `secrets_set({project,key,value})`, `secrets_delete({project,key})`,
+    `secrets_import({path,strict,passphrase,resolutions})`, `secrets_restore({project,deleteVault,passphrase})`,
+    `secrets_unlock({project,passphrase})`, `secrets_lock`, `secrets_settings_get`,
+    `secrets_settings_set({autoLockMinutes})`, `secrets_watch_status`, `secrets_decoys_set({on})`,
+    `secrets_approvals`, `secrets_approve({id,decision})`, `secrets_approved_list`,
+    `secrets_approved_clear({project})`, `secrets_hello_available`, `secrets_hello_enable({project})`,
+    `secrets_unlock_hello({project})`
   - Tools and activity: `check_text`, `recent_events({limit})`, `allowlist_get`, `allowlist_add`,
     `allowlist_remove`, `release_blocked`
 
@@ -367,6 +406,7 @@ clickguard unharden [--logging]  # restores Win+R; PowerShell logging is kept un
   cards with Contain/Investigate, threat-level orb, automated-triage timeline with a
   "Needs approval" Contain card, "All quiet" empty state), Overview (protection score ring, live sparklines, layer bento),
   **Processes** (scanner table, filters, sort, detail drawer: stop / block internet / quarantine / show file),
+  **Secrets** (Vault project cards, project drawer with 20 s Reveal & 30 s auto-clearing Copy, discovery findings table, Protect with Vault modal, Scan roots drawer, and top-bar `"Vault unlocked · mm:ss"` pill),
   Network, Scan & Clean, Protection, Activity (timeline), Tools. Ctrl+K command palette; `?page=<id>` deep link.
   `lib/store.ts` queues guard changes (quick toggles never undo each other) and keeps scan results across pages.
   `pnpm web:dev` serves the UI in a browser with demo data from `lib/mock.ts` (never in the production bundle).

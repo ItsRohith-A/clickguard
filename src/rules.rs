@@ -1,4 +1,4 @@
-﻿//! Detection rules for ClickFix-style "paste this command" attacks.
+//! Detection rules for ClickFix-style "paste this command" attacks.
 //!
 //! Every rule is a set of regexes that must ALL match the normalized text.
 //! Text is normalized first (lowercase, PowerShell/cmd obfuscation stripped),
@@ -6,10 +6,10 @@
 
 use base64::Engine as _;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Severity {
     Low,
     Medium,

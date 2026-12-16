@@ -5,7 +5,7 @@ import { Banner, Button, Panel, Switch } from "../components/ui";
 import { api } from "../lib/ipc";
 import { cx } from "../lib/format";
 import { useApp } from "../lib/store";
-import type { GuardConfig, HardenStep, TripwireInfo } from "../lib/types";
+import type { GuardConfig, HardenStep, TripwireInfo, WatchStatus } from "../lib/types";
 
 export function Protection() {
   const status = useApp((s) => s.status);
@@ -16,12 +16,14 @@ export function Protection() {
   const confirm = useApp((s) => s.confirm);
 
   const [trip, setTrip] = useState<TripwireInfo | null>(null);
+  const [watch, setWatch] = useState<WatchStatus | null>(null);
   const [tripBusy, setTripBusy] = useState(false);
   const [steps, setSteps] = useState<HardenStep[] | null>(null);
   const [hardenBusy, setHardenBusy] = useState<string | null>(null);
 
   const loadTrip = useCallback(() => {
     api.tripwireStatus().then(setTrip).catch(() => {});
+    api.secretsWatchStatus().then(setWatch).catch(() => {});
   }, []);
   useEffect(() => loadTrip(), [loadTrip]);
 
@@ -114,6 +116,28 @@ export function Protection() {
               </li>
             );
           })}
+          <li className="flex items-center gap-4 py-3.5">
+            <span
+              className={cx(
+                "grid size-9 shrink-0 place-items-center rounded-xl ring-1",
+                tripArmed && g.tripwire ? "bg-primary/12 text-primary ring-primary/25" : "bg-fg/[0.05] text-muted-foreground ring-border",
+              )}
+            >
+              <KeyRound className="size-[18px]" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                Secret files
+                <span className="rounded bg-fg/[0.06] px-1.5 py-px font-mono text-[9.5px] tracking-wider text-muted-foreground uppercase">Admin</span>
+              </div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                Audits reads of {watch?.watched_secrets ?? 0} plaintext secret file(s) and {watch?.decoy_count ?? 0} decoy(s), catching unsigned readers and 60s stealer sweeps.
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => useApp.getState().setPage("secrets")}>
+              Open Secrets
+            </Button>
+          </li>
         </ul>
       </Panel>
 

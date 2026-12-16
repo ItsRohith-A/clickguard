@@ -67,8 +67,36 @@ pub fn collect() -> Vec<Finding> {
     temp_scripts(&mut f);
     crate::tamper::check(&mut f);
     network_now(&mut f);
+    secrets(&mut f);
     f.sort_by(|a, b| b.severity.cmp(&a.severity));
     f
+}
+
+fn secrets(f: &mut Vec<Finding>) {
+    let report = crate::secrets::discover::cached_or_scan_for_system_scan();
+    for sf in report.files.iter().take(25) {
+        let keys: Vec<String> = sf.key_names.iter().take(5).cloned().collect();
+        let sev = if sf.risk >= Severity::High { Severity::High } else { Severity::Medium };
+        let git_note = if sf.git_tracked { " (tracked by git)" } else { "" };
+        f.push(Finding {
+            severity: sev,
+            area: "secrets",
+            location: sf.path.clone(),
+            reason: format!("{} plaintext secret(s) found{git_note}", sf.key_names.len()),
+            evidence: format!("kind: {} · keys: {}", sf.kind, keys.join(", ")),
+            fix: None,
+        });
+    }
+    if report.partial {
+        f.push(Finding {
+            severity: Severity::Low,
+            area: "secrets",
+            location: "Secret scan".into(),
+            reason: "Secret scan was partial; open Secrets for a full scan".into(),
+            evidence: String::new(),
+            fix: None,
+        });
+    }
 }
 
 /// Suspicious connections the network monitor has seen (when the guard runs in this process).

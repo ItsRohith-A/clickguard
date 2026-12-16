@@ -107,3 +107,43 @@ pub fn under(path: &str, dir: &str) -> bool {
     let d = dir.trim_end_matches('\\').to_lowercase();
     !d.is_empty() && p.starts_with(&format!("{d}\\"))
 }
+
+/// ClickGuard's own executables (CLI, app, guard): same folder as the running binary, its `bin`
+/// subfolder (installed CLI), or the parent of `bin` (the app, seen from the installed CLI).
+pub fn is_clickguard_binary(proc_path: &str) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    if me.display().to_string().eq_ignore_ascii_case(proc_path) {
+        return true;
+    }
+    let p = std::path::Path::new(proc_path);
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !(name.starts_with("clickguard") && name.ends_with(".exe")) {
+        return false;
+    }
+    let (Some(their_dir), Some(my_dir)) = (p.parent(), me.parent()) else {
+        return false;
+    };
+    // The WindowsApps command link is accepted only if it is the very same file as the installed CLI.
+    if let Some(link) = crate::harden::windows_apps_link() {
+        if their_dir.display().to_string().eq_ignore_ascii_case(&link.parent().unwrap_or(&link).display().to_string()) {
+            return name == "clickguard.exe" && crate::harden::same_file(p, &crate::harden::installed_cli_path());
+        }
+    }
+    let data = crate::store::data_dir();
+    let mut allowed = vec![my_dir.to_path_buf(), my_dir.join("bin"), data.clone(), data.join("bin")];
+    if my_dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bin"))
+    {
+        if let Some(up) = my_dir.parent() {
+            allowed.push(up.to_path_buf());
+        }
+    }
+    let theirs = their_dir.display().to_string();
+    allowed
+        .iter()
+        .any(|d| d.display().to_string().eq_ignore_ascii_case(&theirs))
+}

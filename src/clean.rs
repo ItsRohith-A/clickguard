@@ -43,7 +43,8 @@ pub fn deno_evidence(findings: &[Finding]) -> bool {
 
 /// True when logs/Defender show a payload actually executed (cleaning can't undo theft).
 pub fn malware_ran(findings: &[Finding]) -> bool {
-    findings.iter().any(|f| f.fix.is_none() && f.severity >= Severity::High) || deno_evidence(findings)
+    findings.iter().any(|f| f.area != "secrets" && f.fix.is_none() && f.severity >= Severity::High)
+        || deno_evidence(findings)
 }
 
 /// Indices of findings that should be cleaned by default.

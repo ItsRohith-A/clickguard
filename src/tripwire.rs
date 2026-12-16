@@ -12,7 +12,7 @@
 use crate::rules::Severity;
 use crate::scan::powershell;
 use crate::{firewall, guard, harden, procwatch, store};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
@@ -47,13 +47,27 @@ const OWNER_SIGNERS: &[(&str, &str)] = &[
     ("atomic wallet.exe", "atomic"),
 ];
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TargetKind {
+    #[default]
+    Browser,
+    Secret,
+    Decoy,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Target {
     pub path: String,
     pub what: String,
     pub is_dir: bool,
+    pub kind: TargetKind,
     #[serde(skip)]
     pub owners: Vec<&'static str>,
+    #[serde(skip)]
+    pub project: String,
+    #[serde(skip)]
+    pub keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,7 +90,15 @@ pub fn targets() -> Vec<Target> {
     let mut t = Vec::new();
     let mut add = |p: PathBuf, what: &str, owners: &[&'static str]| {
         if p.exists() {
-            t.push(Target { path: p.display().to_string(), what: what.to_string(), is_dir: p.is_dir(), owners: owners.to_vec() });
+            t.push(Target {
+                path: p.display().to_string(),
+                what: what.to_string(),
+                is_dir: p.is_dir(),
+                kind: TargetKind::Browser,
+                owners: owners.to_vec(),
+                project: String::new(),
+                keys: Vec::new(),
+            });
         }
     };
     let local = env_dir("LOCALAPPDATA");
@@ -151,9 +173,16 @@ fn q(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Browser credential targets plus secret & decoy file targets.
+pub fn all_targets() -> Vec<Target> {
+    let mut ts = targets();
+    ts.extend(crate::secrets::watch::secret_tripwire_targets());
+    ts
+}
+
 fn set_audit(add: bool) -> anyhow::Result<usize> {
     anyhow::ensure!(harden::is_admin(), "needs Administrator (use 'Restart as administrator')");
-    let ts = targets();
+    let ts = all_targets();
     let mut script = String::from("$ErrorActionPreference='Continue'; $n=0;\n");
     if add {
         script.push_str(&format!("auditpol /set /subcategory:\"{FILE_SYSTEM_AUDIT}\" /success:enable | Out-Null;\n"));
@@ -260,7 +289,7 @@ pub fn run() {
         if items.is_empty() {
             continue;
         }
-        let ts = targets();
+        let ts = all_targets();
         let mut alerted = std::collections::HashSet::new();
         if handled.len() > 20_000 {
             handled.clear();
@@ -276,6 +305,10 @@ pub fn run() {
             let proc_name = std::path::Path::new(&proc_path).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
             let pid = e["i"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
             let Some(t) = ts.iter().find(|t| object.starts_with(&t.path.to_lowercase())) else { continue };
+            if t.kind != TargetKind::Browser {
+                crate::secrets::watch::handle_secret_read_event(t, &proc_name, &proc_path, pid);
+                continue;
+            }
             if !alerted.insert((pid, t.what.clone())) || owner_ok(&proc_name, &proc_path, &t.owners) {
                 continue;
             }

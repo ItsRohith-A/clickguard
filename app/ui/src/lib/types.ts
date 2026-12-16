@@ -52,6 +52,8 @@ export interface Status {
   net: NetStats;
   dns_live: boolean;
   intel: IntelStatus;
+  vault?: UnlockState;
+  pending_approvals?: number;
 }
 
 export interface Conn {
@@ -143,6 +145,12 @@ export interface EventItem {
   severity: Severity;
   summary: string;
   detail: string;
+  meta?: {
+    kind?: string;
+    target?: string;
+    process?: string;
+    rules?: string[];
+  };
 }
 
 export interface ProcEntry {
@@ -203,7 +211,7 @@ export interface PathEdge {
   label: string;
 }
 export interface IncidentAsset {
-  kind: "process" | "credential" | "setting" | "endpoint";
+  kind: "process" | "credential" | "setting" | "endpoint" | "secret";
   name: string;
   sub: string;
   path: string | null;
@@ -213,6 +221,10 @@ export interface IncidentAsset {
   tags: string[];
   state: "compromised" | "targeted" | "contained" | "safe";
   note: string;
+}
+export interface RotationItem {
+  key: string;
+  rotated: boolean;
 }
 export interface Recommendation {
   title: string;
@@ -239,6 +251,7 @@ export interface Incident {
   edges: PathEdge[];
   assets: IncidentAsset[];
   recommendation: Recommendation | null;
+  rotation_keys?: RotationItem[];
   confidence: number;
 }
 export interface IncidentSummary {
@@ -261,4 +274,144 @@ export interface StepResult {
   name: string;
   ok: boolean;
   detail: string;
+}
+
+// ---------------------------------------------------------------- secrets
+
+export type GitState = "tracked" | "ignored" | "unignored" | "not_git";
+export type AclState = "broad" | "inherited" | "restricted" | "unknown";
+
+export interface AclInfo {
+  state: AclState;
+  detail: string;
+  can_undo: boolean;
+}
+
+export interface SecretHit {
+  key_name: string;
+  pattern_id: string;
+  pattern_name: string;
+  severity: Severity;
+  masked: string;
+}
+
+export interface SecretFile {
+  path: string;
+  project_root: string | null;
+  project_name: string;
+  kind: string;
+  secrets: SecretHit[];
+  git_tracked: boolean;
+  git_ignored: boolean;
+  git_state: GitState;
+  modified: string | null;
+  acl: AclInfo;
+  risk: Severity;
+}
+
+export interface SecretScan {
+  files: SecretFile[];
+  total: number;
+  critical: number;
+  high: number;
+  medium: number;
+  protected_projects: number;
+  roots: string[];
+  partial: boolean;
+  scanned_at: string;
+  duration_ms: number;
+}
+
+export type VaultMode = "standard" | "strict";
+export type ConflictPrefer = "vault" | "file";
+
+export interface VaultProject {
+  project_id: string;
+  name: string;
+  root: string;
+  mode: VaultMode;
+  key_count: number;
+  key_names: string[];
+  created: string;
+  updated: string;
+  last_used: string | null;
+  unlocked: boolean;
+  remaining_secs: number | null;
+  hello_enabled?: boolean;
+}
+
+export interface MaskedKey {
+  key: string;
+  masked: string;
+  updated: string;
+}
+
+export interface UnlockState {
+  any_unlocked: boolean;
+  remaining_secs: number | null;
+  auto_lock_minutes: number;
+}
+
+export interface ImportResult {
+  needs_resolution: boolean;
+  conflicts: string[];
+  project_id: string;
+  project_name: string;
+  project_root: string;
+  key_count: number;
+  merged: boolean;
+  gitignore_added: string[];
+}
+
+export interface SecretsSettings {
+  auto_lock_minutes: number;
+}
+
+export interface DecoyFile {
+  path: string;
+  project: string;
+  key_names: string[];
+}
+
+export interface LastSecretRead {
+  time: string;
+  process: string;
+  target: string;
+  severity: Severity;
+  action: string | null;
+}
+
+export interface WatchStatus {
+  decoys_enabled: boolean;
+  decoy_count: number;
+  watched_secrets: number;
+  tripwire_armed: boolean;
+  guard_tripwire: boolean;
+  admin: boolean;
+  last_read: LastSecretRead | null;
+  decoys: DecoyFile[];
+}
+
+export type ApprovalDecision = "once" | "always" | "deny";
+
+export interface PendingApproval {
+  id: string;
+  project_id: string;
+  project_name: string;
+  command_name: string;
+  command_path: string;
+  client_pid: number;
+  client_exe: string;
+  client_signed: boolean;
+  parent_name: string;
+  key_count: number;
+  created: string;
+}
+
+export interface ApprovedCommand {
+  project_id: string;
+  cmd_key: string;
+  parent: string;
+  command_label: string;
+  created: string;
 }

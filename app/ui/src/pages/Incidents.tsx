@@ -361,7 +361,13 @@ function AttackPath({ i }: { i: Incident }) {
   );
 }
 
-const ASSET_ICON: Record<IncidentAsset["kind"], LucideIcon> = { process: Cpu, credential: KeyRound, setting: Settings2, endpoint: Globe2 };
+const ASSET_ICON: Record<IncidentAsset["kind"], LucideIcon> = {
+  process: Cpu,
+  credential: KeyRound,
+  secret: KeyRound,
+  setting: Settings2,
+  endpoint: Globe2,
+};
 const ASSET_STATE: Record<IncidentAsset["state"], { label: string; tint: string }> = {
   compromised: { label: "Compromised", tint: "var(--sev-critical)" },
   targeted: { label: "Targeted", tint: "var(--sev-high)" },
@@ -460,6 +466,7 @@ const SOURCE_LABEL: Record<string, string> = {
   process: "Process",
   network: "Network",
   tripwire: "Tripwire",
+  secrets: "Secrets",
   tamper: "Tamper",
   persistence: "Autostart",
   guard: "Guard",
@@ -669,6 +676,43 @@ function Detail({ i, summary }: { i: Incident; summary: IncidentSummary }) {
       <Panel title="Attack path" icon={Layers} actions={<span className="eyebrow">{i.nodes.length} nodes</span>}>
         <AttackPath i={i} />
       </Panel>
+
+      {i.rotation_keys && i.rotation_keys.length > 0 ? (
+        <Panel
+          title="Rotation checklist"
+          icon={KeyRound}
+          actions={
+            <span className="eyebrow">
+              {i.rotation_keys.filter((r) => r.rotated).length} of {i.rotation_keys.length} rotated
+            </span>
+          }
+        >
+          <p className="mb-3 text-[12px] text-muted-foreground">
+            Treat these keys as exposed and rotate them from a clean session, checking each off as you go.
+          </p>
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {i.rotation_keys.map((r) => (
+              <li key={r.key}>
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border bg-fg/[0.02] px-3 py-2 text-[12.5px] transition-colors hover:bg-fg/[0.05]">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-[var(--primary)]"
+                    checked={r.rotated}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      void api
+                        .incidentSetRotated(i.id, r.key, next)
+                        .then(() => useApp.getState().refreshIncidents())
+                        .catch((err) => useApp.getState().fail("Could not update rotation checklist", err));
+                    }}
+                  />
+                  <span className={cx("truncate font-mono", r.rotated && "text-muted-foreground line-through")}>{r.key}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
 
       {i.assets.length ? (
         <section>
