@@ -14,7 +14,6 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, SystemTime};
 
@@ -143,7 +142,7 @@ pub fn load() {
 
 fn download(url: &str, to: &PathBuf) -> anyhow::Result<()> {
     let tmp = to.with_extension("tmp");
-    let out = Command::new("curl.exe")
+    let out = crate::scan::quiet("curl.exe")
         .args(["-fsSL", "--max-time", "120", "-A", "ClickGuard", "-o"])
         .arg(&tmp)
         .arg(url)

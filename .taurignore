@@ -1,0 +1,3 @@
+# Built UI and deps: rebuilding the app when these change would race the dev build.
+app/dist
+node_modules

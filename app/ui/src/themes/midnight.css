@@ -1,0 +1,78 @@
+/*
+ * Theme: Midnight
+ * Neutral graphite with an indigo brand, for people who want less colour.
+ *
+ * A theme is only colours, glows and shadows. To make a new one: copy this file, rename the
+ * id in both selectors, change the values, then register it in themes/index.ts (one import, one entry).
+ * Tokens every theme must set are listed in themes/README.md.
+ */
+
+[data-theme="midnight"] {
+  --background: #f4f4f6;
+  --sidebar: #ececf0;
+  --foreground: #111114;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #e7e7ec;
+  --muted-foreground: #5d5d6b;
+  --border: #e0e0e6;
+  --border-strong: #cbcbd4;
+  --input: #ffffff;
+
+  --primary: #4f46e5;
+  --primary-foreground: #ffffff;
+  --brand-2: #7c3aed;
+  --ok: #15803d;
+  --info: #2563eb;
+  --sev-low: #52525b;
+  --sev-medium: #a16207;
+  --sev-high: #c2410c;
+  --sev-critical: #be123c;
+  --danger: #be123c;
+  --danger-foreground: #ffffff;
+
+  --shade: oklch(0.3 0.02 280 / 0.3);
+  --glass: rgb(255 255 255 / 0.75);
+  --glass-border: rgb(17 17 20 / 0.08);
+  --grid-line: rgb(17 17 20 / 0.035);
+  --glow-1: rgb(79 70 229 / 0.08);
+  --glow-2: rgb(124 58 237 / 0.05);
+  --elev-1: 0 1px 2px rgb(17 17 20 / 0.06);
+  --elev-2: 0 12px 32px -12px rgb(17 17 20 / 0.18), 0 2px 6px rgb(17 17 20 / 0.05);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+[data-theme="midnight"].dark {
+  --background: #09090b;
+  --sidebar: #0c0c0f;
+  --foreground: #ececf1;
+  --card: #111114;
+  --popover: #16161a;
+  --muted: #1b1b20;
+  --muted-foreground: #9090a0;
+  --border: #1f1f25;
+  --border-strong: #2c2c34;
+  --input: #0d0d10;
+
+  --primary: #818cf8;
+  --primary-foreground: #0b0b1a;
+  --brand-2: #c084fc;
+  --ok: #4ade80;
+  --info: #60a5fa;
+  --sev-low: #a1a1aa;
+  --sev-medium: #fbbf24;
+  --sev-high: #fb923c;
+  --sev-critical: #f87171;
+  --danger: #ef4444;
+  --danger-foreground: #ffffff;
+
+  --shade: #000000;
+  --glass: rgb(20 20 24 / 0.7);
+  --glass-border: rgb(255 255 255 / 0.06);
+  --grid-line: rgb(160 160 180 / 0.025);
+  --glow-1: rgb(129 140 248 / 0.09);
+  --glow-2: rgb(192 132 252 / 0.06);
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --elev-2: 0 20px 48px -16px rgb(0 0 0 / 0.75), 0 4px 14px rgb(0 0 0 / 0.35);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}

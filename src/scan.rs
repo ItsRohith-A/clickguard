@@ -7,7 +7,6 @@ use crate::store;
 use regex::Regex;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
@@ -214,14 +213,26 @@ fn defender(f: &mut Vec<Finding>) {
 }
 
 fn running_processes(allow: &rules::Allowlist, f: &mut Vec<Finding>) {
-    for (pid, name, cmd, hits) in crate::procwatch::find_running(allow) {
+    // Full process scan (rules, masquerading names, unsigned user-folder programs, deleted
+    // images, Office-spawned shells, flagged connections). Only command-line rule hits and
+    // Windows-name masquerades keep their High/Critical rating here, so `clean` never
+    // pre-selects killing an app just because it is unsigned: those are capped at Medium.
+    for p in crate::procscan::scan().processes {
+        let Some(risk) = p.risk else { continue };
+        if risk < Severity::Medium {
+            continue;
+        }
+        let strong = p.reasons.iter().any(|r| {
+            r.contains("Windows name") || r.contains("look-alike") || r.contains("shell started by") || r.starts_with("connected to")
+        }) || rules::max_severity(&rules::analyze(&p.cmdline, allow)) >= Some(Severity::High);
+        let severity = if strong { risk } else { risk.min(Severity::Medium) };
         f.push(Finding {
-            severity: rules::max_severity(&hits).unwrap_or(Severity::High),
+            severity,
             area: "process",
-            location: format!("{name} pid {pid} (running now)"),
-            reason: reasons(&hits),
-            evidence: cmd,
-            fix: Some(Fix::KillTree { pid }),
+            location: format!("{} pid {} (running now)", p.name.to_lowercase(), p.pid),
+            reason: p.reasons.join("; "),
+            evidence: if p.cmdline.is_empty() { p.path.clone() } else { p.cmdline.clone() },
+            fix: Some(Fix::KillTree { pid: p.pid }),
         });
     }
 }
@@ -265,11 +276,7 @@ fn run_mru(allow: &rules::Allowlist, f: &mut Vec<Finding>) {
     }
 }
 
-pub fn powershell(script: &str) -> std::io::Result<std::process::Output> {
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .output()
-}
+pub use crate::util::{powershell, quiet};
 
 fn powershell_json(script: &str) -> Vec<serde_json::Value> {
     let Ok(out) = powershell(script) else { return vec![] };
@@ -417,6 +424,12 @@ fn temp_scripts(f: &mut Vec<Finding>) {
         let n = e.file_name().to_string_lossy().to_lowercase();
         if n.starts_with("deno-") {
             continue; // already reported as critical
+        }
+        // PowerShell writes these itself on every start (AppLocker / execution-policy probe:
+        // a one-line "1" script). Skip only the real ones: a few bytes long. Anything bigger
+        // with that name is a payload trying to hide behind it.
+        if n.starts_with("__psscriptpolicytest_") && e.metadata().map(|m| m.len() <= 64).unwrap_or(false) {
+            continue;
         }
         let recent = e.metadata().and_then(|m| m.modified()).map(|t| t > week).unwrap_or(false);
         if recent && matches!(ext_of(&p).as_str(), "ps1" | "vbs" | "vbe" | "js" | "jse" | "hta" | "wsf" | "ts" | "bat" | "cmd") {

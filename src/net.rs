@@ -223,8 +223,15 @@ pub fn classify(name: &str, path: &str, ip: &IpAddr, port: u16, domain: Option<&
     if writable {
         // Validly signed apps in AppData (VS Code, Discord, Claude, Teams...) are normal;
         // abused signed tools like deno.exe are caught as script hosts above.
-        if signed != Some(true) {
-            bump(Severity::High, "unsigned program from Temp/Downloads/AppData went online".into(), &mut sev, &mut why);
+        // `None` = the program file is gone, so it can't be checked. Self-updating apps (Claude
+        // Code, VS Code, Discord) rename the running exe to `*.old*` and delete it: that is not
+        // "unsigned". A file deleted any other way while it runs is still worth a look.
+        let self_update = path.to_lowercase().contains(".old");
+        match signed {
+            Some(true) => {}
+            Some(false) => bump(Severity::High, "unsigned program from Temp/Downloads/AppData went online".into(), &mut sev, &mut why),
+            None if self_update => {}
+            None => bump(Severity::Medium, "program from Temp/Downloads/AppData went online, and its file was deleted while running".into(), &mut sev, &mut why),
         }
     }
     if !browser && domain.is_none() && port != 443 && port != 80 && sev.is_none() {
@@ -263,7 +270,7 @@ fn start_etw_dns() -> bool {
     use ferrisetw::EventRecord;
 
     // A crashed previous run may have left the session behind.
-    let _ = std::process::Command::new("logman").args(["stop", ETW_SESSION, "-ets"]).output();
+    let _ = crate::scan::quiet("logman").args(["stop", ETW_SESSION, "-ets"]).output();
 
     let callback = |rec: &EventRecord, locator: &SchemaLocator| {
         if rec.event_id() != 3008 {
@@ -346,7 +353,9 @@ fn check_signatures(paths: &[String], cache: &mut HashMap<String, Option<bool>>)
         }
     }
     for p in todo {
-        cache.insert(p.clone(), got.get(p).copied().flatten());
+        // A file that no longer exists can't be checked: unknown, not unsigned.
+        let v = if std::path::Path::new(p).exists() { Some(got.get(p).copied().flatten().unwrap_or(false)) } else { None };
+        cache.insert(p.clone(), v);
     }
 }
 
@@ -482,7 +491,7 @@ fn respond(c: &mut Conn, first_pass: bool) {
     if !actions.is_empty() {
         c.action = Some(actions.join(", "));
     }
-    store::log_event(
+    store::log_event_meta(
         "network",
         sev,
         &format!(
@@ -493,6 +502,18 @@ fn respond(c: &mut Conn, first_pass: bool) {
             c.action.as_ref().map(|a| format!(" [{a}]")).unwrap_or_default()
         ),
         &format!("{} | {}", c.reasons.join("; "), c.path),
+        store::EventMeta {
+            kind: Some("network".into()),
+            pid: Some(c.pid),
+            process: Some(c.process.to_lowercase()),
+            path: (!c.path.is_empty()).then(|| c.path.clone()),
+            remote_ip: Some(c.remote_ip.clone()),
+            domain: c.domain.clone(),
+            port: Some(c.remote_port),
+            rules: c.reasons.clone(),
+            action: c.action.clone(),
+            ..Default::default()
+        },
     );
     store::notify(
         &format!("ClickGuard: suspicious connection by {}", c.process),
@@ -530,6 +551,15 @@ mod tests {
     #[test]
     fn unsigned_downloads_program_online_is_high() {
         assert_eq!(sev("setup.exe", r"C:\Users\x\Downloads\setup.exe", Some("example.com"), 443, Some(false)), Some(Severity::High));
+    }
+
+    #[test]
+    fn self_updated_app_is_not_unsigned() {
+        // Claude Code renames its running exe to claude.exe.old.<n> when it updates itself.
+        let p = r"C:\Users\x\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe.old.1797398184276";
+        assert_eq!(sev("claude.exe", p, None, 443, None), None);
+        // Gone for another reason: a look, not an alarm.
+        assert_eq!(sev("x.exe", r"C:\Users\x\AppData\Roaming\x.exe", Some("example.com"), 443, None), Some(Severity::Medium));
     }
 
     #[test]

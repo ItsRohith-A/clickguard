@@ -1,0 +1,272 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Structure tokens shared by every theme (shape, type, motion). Colours live in themes/*.css,
+ * one file per theme, selected by data-theme on <html>; light/dark by the .dark class.
+ * Components never use raw hex: tints over a surface are `fg/N`, everything else a token.
+ * Severity is never colour-only: badges always carry an icon and a word.
+ */
+
+:root {
+  --radius: 0.875rem;
+  --font-sans-stack: "Manrope Variable", "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --font-mono-stack: "JetBrains Mono Variable", "Cascadia Code", Consolas, ui-monospace, monospace;
+  color-scheme: light;
+}
+.dark {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-fg: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-brand-2: var(--brand-2);
+  --color-ok: var(--ok);
+  --color-info: var(--info);
+  --color-sev-low: var(--sev-low);
+  --color-sev-medium: var(--sev-medium);
+  --color-sev-high: var(--sev-high);
+  --color-sev-critical: var(--sev-critical);
+  --color-danger: var(--danger);
+  --color-danger-foreground: var(--danger-foreground);
+  --color-shade: var(--shade);
+  --radius-lg: var(--radius);
+  --font-sans: var(--font-sans-stack);
+  --font-mono: var(--font-mono-stack);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  color: var(--foreground);
+  background: var(--background);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* Text the user may want to copy (paths, command lines, evidence). */
+.selectable {
+  user-select: text;
+}
+
+/* App backdrop: faint engineering grid plus two soft aurora glows. */
+.app-backdrop {
+  background:
+    radial-gradient(1100px 520px at 8% -12%, var(--glow-1), transparent 70%),
+    radial-gradient(900px 480px at 100% 115%, var(--glow-2), transparent 70%),
+    linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
+    var(--background);
+}
+
+/* Glass panel used for every card. */
+.glass {
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--elev-1), var(--highlight);
+  backdrop-filter: blur(14px) saturate(140%);
+  border-radius: var(--radius);
+}
+
+/* Brand gradient text and fills. */
+.text-brand {
+  background: linear-gradient(100deg, var(--primary), var(--brand-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.bg-brand {
+  background: linear-gradient(110deg, var(--primary), var(--brand-2));
+}
+
+/* Mono uppercase tag (severity chips, IDs) like a SOC console. */
+.tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Threat-level orb: a glossy sphere inside tilted orbit rings. */
+.orb {
+  position: relative;
+  border-radius: 999px;
+  background:
+    radial-gradient(circle at 34% 28%, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0) 22%),
+    radial-gradient(circle at 70% 75%, color-mix(in oklab, var(--orb-tint) 45%, transparent), transparent 55%),
+    radial-gradient(circle at 50% 50%, #1b2422 0%, #050807 70%);
+  box-shadow:
+    inset -10px -14px 30px rgb(0 0 0 / 0.75),
+    inset 6px 8px 18px rgb(255 255 255 / 0.06),
+    0 0 40px color-mix(in oklab, var(--orb-tint) 30%, transparent);
+}
+.orb-glint {
+  position: absolute;
+  width: 9%;
+  height: 9%;
+  border-radius: 999px;
+  background: var(--orb-tint);
+  box-shadow: 0 0 12px 4px var(--orb-tint);
+  animation: glint 2.6s ease-in-out infinite;
+}
+@keyframes glint {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.orbit {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in oklab, var(--orb-tint) 55%, transparent);
+  transform: translate(-50%, -50%) rotateX(74deg);
+}
+@keyframes orbit-spin {
+  from { transform: translate(-50%, -50%) rotateX(74deg) rotateZ(0deg); }
+  to { transform: translate(-50%, -50%) rotateX(74deg) rotateZ(360deg); }
+}
+@keyframes orbit-spin-flat {
+  to { transform: rotate(360deg); }
+}
+.orbit-spin {
+  border-style: dashed;
+  animation: orbit-spin 18s linear infinite;
+}
+
+/* Attack-path edge flow while an attacker is active. */
+@keyframes dash-flow {
+  to { stroke-dashoffset: -24; }
+}
+.edge-flow {
+  stroke-dasharray: 6 6;
+  animation: dash-flow 1.2s linear infinite;
+}
+
+/* Small mono eyebrow label. */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  font-size: 10.5px;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Live dot: a pulsing ring around a solid dot. */
+@keyframes ping-soft {
+  0% { transform: scale(1); opacity: 0.55; }
+  80%, 100% { transform: scale(2.4); opacity: 0; }
+}
+.live-dot {
+  position: relative;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+.live-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  animation: ping-soft 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+/* Entry motion for pages and list items. */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.rise-in {
+  animation: rise-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.fade-in {
+  animation: fade-in 180ms ease-out both;
+}
+@keyframes slide-in-right {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: none; }
+}
+.slide-in-right {
+  animation: slide-in-right 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Scanning sweep for the scan hero while a scan runs. */
+@keyframes sweep {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.sweep {
+  animation: sweep 2.4s linear infinite;
+}
+@keyframes shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--muted) 25%, color-mix(in oklab, var(--muted) 60%, var(--foreground) 8%) 50%, var(--muted) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+  border-radius: 8px;
+}
+@keyframes progress-indeterminate {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(250%); }
+}
+.progress-indeterminate {
+  animation: progress-indeterminate 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
+}
+
+/* Thin scrollbars that match the surfaces. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

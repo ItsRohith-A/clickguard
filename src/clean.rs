@@ -138,6 +138,33 @@ pub fn execute(findings: &[Finding], indices: &[usize], defender_scan: bool) -> 
     Ok(report)
 }
 
+/// Quarantine one file right now (Processes page). Backed up like any clean. Returns the backup dir.
+pub fn quarantine_now(path: &Path) -> anyhow::Result<String> {
+    anyhow::ensure!(path.is_file(), "file not found: {}", path.display());
+    let backup = store::data_dir().join("backup").join(Local::now().format("%Y%m%d-%H%M%S").to_string());
+    fs::create_dir_all(&backup)?;
+    let fix = Fix::Quarantine { path: path.to_path_buf() };
+    let res = apply(&fix, &backup);
+    let status = match &res {
+        Ok(()) => "ok".to_string(),
+        Err(e) => format!("FAILED: {e}"),
+    };
+    store::log_event_meta(
+        "clean",
+        Severity::Low,
+        &format!("{} -> {status}", describe(&fix)),
+        &path.display().to_string(),
+        store::EventMeta {
+            kind: Some("response".into()),
+            path: Some(path.display().to_string()),
+            action: Some("quarantined".into()),
+            ..Default::default()
+        },
+    );
+    res?;
+    Ok(backup.display().to_string())
+}
+
 /// CLI: scan, show the plan, confirm, clean, print the report.
 pub fn run(yes: bool, include_medium: bool, remove_deno: bool, defender_scan: bool) -> anyhow::Result<i32> {
     println!("Scanning...\n");

@@ -142,6 +142,11 @@ async fn defender_scan(kind: String) -> Result<Vec<defender::Threat>, String> {
 }
 
 #[tauri::command]
+async fn defender_cancel() -> Result<(), String> {
+    blocking(|| defender::cancel_scan().map_err(|e| e.to_string())).await?
+}
+
+#[tauri::command]
 fn defender_offline() -> Result<(), String> {
     defender::offline_scan().map_err(|e| e.to_string())
 }
@@ -190,6 +195,54 @@ async fn run_clean(indices: Vec<usize>, defender_scan: bool, state: State<'_, Ap
         return Err("Run a scan first.".into());
     }
     blocking(move || clean::execute(&findings, &indices, defender_scan).map_err(|e| e.to_string())).await?
+}
+
+// ---------- incidents ----------
+
+#[tauri::command]
+async fn incidents_list() -> Result<clickguard::incidents::IncidentList, String> {
+    blocking(clickguard::incidents::list).await
+}
+
+#[tauri::command]
+async fn incident_contain(id: String) -> Result<Vec<clickguard::incidents::StepResult>, String> {
+    blocking(move || clickguard::incidents::contain(&id)).await?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn incident_set_status(id: String, status: clickguard::incidents::Status) -> Result<(), String> {
+    blocking(move || clickguard::incidents::set_status(&id, status)).await?.map_err(|e| e.to_string())
+}
+
+// ---------- processes ----------
+
+#[tauri::command]
+async fn process_scan() -> Result<clickguard::procscan::ProcScan, String> {
+    blocking(clickguard::procscan::scan).await
+}
+
+#[tauri::command]
+async fn process_kill(pid: u32) -> Result<(), String> {
+    blocking(move || clickguard::procscan::kill(pid)).await?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn process_quarantine(pid: u32, path: String) -> Result<String, String> {
+    blocking(move || clickguard::procscan::quarantine(pid, &path)).await?.map_err(|e| e.to_string())
+}
+
+/// Show a file in Explorer (selected). The path comes from the process list.
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    let p = std::path::Path::new(&path);
+    if !p.is_absolute() || !p.exists() {
+        return Err("file not found".into());
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(format!("/select,{}", p.display()))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 // ---------- hardening ----------
@@ -251,8 +304,13 @@ fn open_data_dir() -> Result<(), String> {
 #[tauri::command]
 fn relaunch_admin(app: AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let script = format!("Start-Process -FilePath '{}' -Verb RunAs", exe.display().to_string().replace('\'', "''"));
-    let status = std::process::Command::new("powershell.exe")
+    // Debug builds are console programs: an elevated relaunch would get its own console window,
+    // and closing that window kills the app. --elevated makes the new instance detach from it.
+    let script = format!(
+        "Start-Process -FilePath '{}' -ArgumentList '--elevated' -Verb RunAs",
+        exe.display().to_string().replace('\'', "''")
+    );
+    let status = clickguard::scan::quiet("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status()
         .map_err(|e| e.to_string())?;
@@ -272,6 +330,15 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    // Elevated relaunch of a debug (console) build: drop the console window it was given,
+    // so closing that window can no longer kill the app. Release builds have no console.
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--elevated") {
+        unsafe {
+            windows_sys::Win32::System::Console::FreeConsole();
+        }
+    }
+
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
@@ -280,6 +347,14 @@ fn main() {
             defender_status,
             defender_scan,
             defender_offline,
+            defender_cancel,
+            incidents_list,
+            incident_contain,
+            incident_set_status,
+            process_scan,
+            process_kill,
+            process_quarantine,
+            reveal_path,
             run_scan,
             run_clean,
             apply_harden,
@@ -352,3 +427,4 @@ fn main() {
         .run(tauri::generate_context!())
         .expect("error while running ClickGuard");
 }
+    

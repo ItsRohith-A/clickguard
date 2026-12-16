@@ -16,7 +16,44 @@ pub fn data_dir() -> PathBuf {
     dir
 }
 
+/// Structured facts about an event, so `incidents.rs` can correlate alerts without parsing text.
+/// Every field is optional; values can come from malware (names, paths, domains).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct EventMeta {
+    /// clickfix-paste, clipper, exec, network, cred-read, tamper, persistence, evasion, response
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Lowercase program name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_ip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// What was touched: credential store, setting, file, persistence location.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    /// What ClickGuard did: killed, blocked, restored, quarantined…
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
 pub fn log_event(source: &str, severity: Severity, summary: &str, detail: &str) {
+    log_event_meta(source, severity, summary, detail, EventMeta::default());
+}
+
+pub fn log_event_meta(source: &str, severity: Severity, summary: &str, detail: &str, meta: EventMeta) {
     let now = Local::now();
     let line = serde_json::json!({
         "time": now.to_rfc3339(),
@@ -24,6 +61,7 @@ pub fn log_event(source: &str, severity: Severity, summary: &str, detail: &str) 
         "severity": severity,
         "summary": summary,
         "detail": detail,
+        "meta": meta,
     });
     if let Ok(mut f) = OpenOptions::new()
         .create(true)

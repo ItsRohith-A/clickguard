@@ -3,3 +3,5 @@
 /app/src-tauri/gen
 *.quarantined
 /node_modules
+docs/HANDOFF.local.md
+/app/dist

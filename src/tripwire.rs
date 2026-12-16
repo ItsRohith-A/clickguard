@@ -20,10 +20,31 @@ use std::time::Duration;
 /// Windows audit subcategory "File System" (GUID works in every language).
 const FILE_SYSTEM_AUDIT: &str = "{0CCE921D-69AE-11D9-BED3-505054503030}";
 
-/// Processes allowed to read anything (Windows search & Defender scanning).
+/// Windows processes allowed to read anything (Windows Search & Defender scanning).
+/// Trusted only when they run from the Windows / Program Files / Defender platform folders
+/// and carry a valid Microsoft signature: the name alone proves nothing.
 const SYSTEM_READERS: &[&str] = &[
     "msmpeng.exe", "mpdefendercoreservice.exe", "searchindexer.exe", "searchprotocolhost.exe",
-    "searchfilterhost.exe", "system", "registry", "clickguard.exe", "clickguard-app.exe",
+    "searchfilterhost.exe",
+];
+/// Kernel pseudo-processes: they have no image path in the event.
+const KERNEL_READERS: &[&str] = &["system", "registry"];
+
+/// Expected signer (substring of the certificate subject) for each owning program.
+const OWNER_SIGNERS: &[(&str, &str)] = &[
+    ("chrome.exe", "google"),
+    ("chromium.exe", ""),
+    ("msedge.exe", "microsoft"),
+    ("msedgewebview2.exe", "microsoft"),
+    ("brave.exe", "brave"),
+    ("vivaldi.exe", "vivaldi"),
+    ("opera.exe", "opera"),
+    ("firefox.exe", "mozilla"),
+    ("discord.exe", "discord"),
+    ("discordcanary.exe", "discord"),
+    ("telegram.exe", "telegram"),
+    ("exodus.exe", "exodus"),
+    ("atomic wallet.exe", "atomic"),
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -166,14 +187,58 @@ pub fn disable() -> anyhow::Result<usize> {
     Ok(n)
 }
 
-fn owner_ok(proc_name: &str, owners: &[&str]) -> bool {
-    let p = proc_name.to_lowercase();
-    SYSTEM_READERS.contains(&p.as_str()) || owners.iter().any(|o| p == *o || p.starts_with(o.trim_end_matches(".exe")))
+/// Is this reader allowed to touch the file? Names alone are not trusted: a stealer can call
+/// itself chrome.exe. The program must be one of the file's owners (exact name) and, for
+/// vendors that sign their builds, be validly signed by that vendor; unsigned owners (Electrum)
+/// must at least run from outside user-writable folders. Windows readers must be
+/// Microsoft-signed and run from Windows / Program Files / the Defender platform folder.
+fn owner_ok(proc_name: &str, proc_path: &str, owners: &[&str]) -> bool {
+    let name = proc_name.to_lowercase();
+    if proc_path.is_empty() || !proc_path.contains('\\') {
+        return KERNEL_READERS.contains(&name.as_str());
+    }
+    if let Ok(me) = std::env::current_exe() {
+        if me.display().to_string().eq_ignore_ascii_case(proc_path) {
+            return true;
+        }
+    }
+    let sig = || crate::util::signatures(&[proc_path.to_string()]).remove(proc_path).unwrap_or_default();
+    if SYSTEM_READERS.contains(&name.as_str()) {
+        let trusted_dir = crate::util::under(proc_path, &crate::util::windows_dir())
+            || crate::util::program_files_dirs().iter().any(|d| crate::util::under(proc_path, d))
+            || crate::util::under(proc_path, &defender_platform_dir());
+        if !trusted_dir {
+            return false;
+        }
+        let s = sig();
+        return s.valid && s.subject.contains("microsoft");
+    }
+    let is_owner = owners.iter().any(|o| {
+        *o == name || (!o.ends_with(".exe") && (name == format!("{o}.exe") || name.starts_with(&format!("{o}-"))))
+    });
+    if !is_owner {
+        return false;
+    }
+    match OWNER_SIGNERS.iter().find(|(n, _)| *n == name) {
+        Some((_, signer)) => {
+            let s = sig();
+            s.valid && (signer.is_empty() || s.subject.contains(signer))
+        }
+        None => !crate::net::user_writable(proc_path),
+    }
+}
+
+fn defender_platform_dir() -> String {
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    format!(r"{pd}\Microsoft\Windows Defender")
 }
 
 /// Guard thread: watch the Security log for reads of armed files.
 pub fn run() {
     let mut since = chrono::Local::now();
+    // The query window starts on a whole second, so consecutive polls overlap a little:
+    // remember handled event records so one read never alerts (or kills) twice.
+    let mut handled: std::collections::HashSet<i64> = std::collections::HashSet::new();
     loop {
         std::thread::sleep(Duration::from_secs(5));
         if !guard::TRIPWIRE.load(Relaxed) || !marker().exists() || !harden::is_admin() {
@@ -181,7 +246,7 @@ pub fn run() {
             continue;
         }
         let script = format!(
-            "@(Get-WinEvent -FilterHashtable @{{LogName='Security'; Id=4663; StartTime=[datetime]'{}'}} -ErrorAction SilentlyContinue | ForEach-Object {{ $x = [xml]$_.ToXml(); $d = @{{}}; $x.Event.EventData.Data | ForEach-Object {{ $d[$_.Name] = $_.'#text' }}; [pscustomobject]@{{ t = $_.TimeCreated.ToString('o'); o = $d.ObjectName; p = $d.ProcessName; i = $d.ProcessId }} }}) | ConvertTo-Json -Compress",
+            "@(Get-WinEvent -FilterHashtable @{{LogName='Security'; Id=4663; StartTime=[datetime]'{}'}} -ErrorAction SilentlyContinue | ForEach-Object {{ $v = $_.Properties; [pscustomobject]@{{ r = [int64]$_.RecordId; o = [string]$v[6].Value; p = [string]$v[11].Value; i = [int64]$v[10].Value }} }}) | ConvertTo-Json -Compress",
             since.format("%Y-%m-%dT%H:%M:%S")
         );
         let checked_at = chrono::Local::now();
@@ -197,13 +262,21 @@ pub fn run() {
         }
         let ts = targets();
         let mut alerted = std::collections::HashSet::new();
+        if handled.len() > 20_000 {
+            handled.clear();
+        }
         for e in items {
+            if let Some(r) = e["r"].as_i64() {
+                if !handled.insert(r) {
+                    continue;
+                }
+            }
             let object = e["o"].as_str().unwrap_or("").to_lowercase();
             let proc_path = e["p"].as_str().unwrap_or("").to_string();
             let proc_name = std::path::Path::new(&proc_path).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let pid = e["i"].as_str().and_then(|s| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+            let pid = e["i"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
             let Some(t) = ts.iter().find(|t| object.starts_with(&t.path.to_lowercase())) else { continue };
-            if owner_ok(&proc_name, &t.owners) || !alerted.insert((pid, t.what.clone())) {
+            if !alerted.insert((pid, t.what.clone())) || owner_ok(&proc_name, &proc_path, &t.owners) {
                 continue;
             }
             let sev = if proc_name == "explorer.exe" { Severity::Medium } else { Severity::Critical };
@@ -218,16 +291,42 @@ pub fn run() {
                 }
             }
             let act = if actions.is_empty() { String::new() } else { format!(" [{}]", actions.join(", ")) };
-            store::log_event(
+            store::log_event_meta(
                 "tripwire",
                 sev,
                 &format!("{proc_name} (pid {pid}) read {}{act}", t.what),
                 &format!("{proc_path} -> {object}"),
+                store::EventMeta {
+                    kind: Some("cred-read".into()),
+                    pid: (pid > 0).then_some(pid),
+                    process: Some(proc_name.clone()),
+                    path: (!proc_path.is_empty()).then(|| proc_path.clone()),
+                    target: Some(t.what.clone()),
+                    action: (!actions.is_empty()).then(|| actions.join(", ")),
+                    ..Default::default()
+                },
             );
             store::notify(
                 &format!("ClickGuard: {proc_name} touched your {}", t.what),
                 &format!("Possible password/cookie theft by {proc_path}.{act}"),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owner_ok;
+
+    #[test]
+    fn names_alone_are_not_trusted() {
+        // Prefix look-alike: not an owner.
+        assert!(!owner_ok("chrome_update.exe", r"C:\Program Files\X\chrome_update.exe", &["chrome.exe"]));
+        // Right name, wrong place and no valid Google signature.
+        assert!(!owner_ok("chrome.exe", r"C:\Users\x\AppData\Local\Temp\chrome.exe", &["chrome.exe"]));
+        // Windows reader name outside the Windows / Program Files folders.
+        assert!(!owner_ok("msmpeng.exe", r"C:\Users\x\Downloads\msmpeng.exe", &["chrome.exe"]));
+        // Kernel pseudo-process has no path.
+        assert!(owner_ok("System", "", &["chrome.exe"]));
     }
 }

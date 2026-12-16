@@ -1,0 +1,74 @@
+/*
+ * Theme: Sentra
+ * Teal-black SOC console: mint for safe/contained, coral red for danger.
+ *
+ * A theme is only colours, glows and shadows. To make a new one: copy this file, rename the
+ * id in both selectors, change the values, then register it in themes/index.ts (one import, one entry).
+ * Tokens every theme must set are listed in themes/README.md.
+ */
+
+[data-theme="sentra"] {
+  --background: #f1f6f5;
+  --sidebar: #e8f0ee;
+  --foreground: #0b1513;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #e3ecea;
+  --muted-foreground: #53655f;
+  --border: #d8e3e0;
+  --border-strong: #c2d1cd;
+  --input: #ffffff;
+  --primary: #0d9488;
+  --primary-foreground: #ffffff;
+  --brand-2: #0f766e;
+  --ok: #15803d;
+  --info: #2563eb;
+  --sev-low: #475569;
+  --sev-medium: #a16207;
+  --sev-high: #c2410c;
+  --sev-critical: #be123c;
+  --danger: #be123c;
+  --danger-foreground: #ffffff;
+  --shade: oklch(0.3 0.03 260 / 0.3);
+  --glass: rgb(255 255 255 / 0.72);
+  --glass-border: rgb(15 23 42 / 0.08);
+  --grid-line: rgb(15 23 42 / 0.045);
+  --glow-1: rgb(13 148 136 / 0.12);
+  --glow-2: rgb(220 38 38 / 0.06);
+  --elev-1: 0 1px 2px rgb(15 23 42 / 0.06);
+  --elev-2: 0 12px 32px -12px rgb(15 23 42 / 0.18), 0 2px 6px rgb(15 23 42 / 0.05);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+[data-theme="sentra"].dark {
+  --background: #070b0a;
+  --sidebar: #090e0d;
+  --foreground: #e9f0ee;
+  --card: #0e1412;
+  --popover: #121917;
+  --muted: #172019;
+  --muted-foreground: #8b9b97;
+  --border: #1a2321;
+  --border-strong: #26322f;
+  --input: #0a0f0e;
+  --primary: #5eead4;
+  --primary-foreground: #032019;
+  --brand-2: #2dd4bf;
+  --ok: #5eead4;
+  --info: #7dd3fc;
+  --sev-low: #94a3b8;
+  --sev-medium: #fbbf24;
+  --sev-high: #fb923c;
+  --sev-critical: #f87171;
+  --danger: #ef4444;
+  --danger-foreground: #ffffff;
+  --shade: #000000;
+  --glass: rgb(16 23 21 / 0.66);
+  --glass-border: rgb(255 255 255 / 0.065);
+  --grid-line: rgb(148 163 160 / 0.03);
+  --glow-1: rgb(45 212 191 / 0.13);
+  --glow-2: rgb(239 68 68 / 0.11);
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --elev-2: 0 20px 48px -16px rgb(0 0 0 / 0.75), 0 4px 14px rgb(0 0 0 / 0.35);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}

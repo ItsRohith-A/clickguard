@@ -96,6 +96,22 @@ pub fn scan(kind: &str) -> anyhow::Result<()> {
     run(&format!("Start-MpScan -ScanType {kind}"))
 }
 
+/// Cancel a running quick/full scan. Needs admin when the scan was started elevated.
+pub fn cancel_scan() -> anyhow::Result<()> {
+    let exe = std::path::Path::new(&std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into()))
+        .join(r"Windows Defender\MpCmdRun.exe");
+    let out = crate::scan::quiet(exe).args(["-Scan", "-Cancel"]).output()?;
+    if !out.status.success() {
+        let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if text.contains("0x80070005") {
+            anyhow::bail!("Stopping this scan needs Administrator (it was started elevated). Cancel it in Windows Security, or restart ClickGuard as administrator.");
+        }
+        let last = text.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("no scan is running");
+        anyhow::bail!("Defender could not cancel the scan: {last}");
+    }
+    Ok(())
+}
+
 /// Defender Offline scan: reboots the PC and scans before Windows (and any rootkit) loads.
 pub fn offline_scan() -> anyhow::Result<()> {
     run("Start-MpWDOScan")

@@ -1,0 +1,42 @@
+/**
+ * Theme registry. Each theme is one CSS file of colour tokens (see README.md).
+ *
+ * Add a theme:  1. copy sentra.css to <id>.css and change the values
+ *               2. import it below and add one entry to THEMES
+ * That's all: the switcher in Tools > Appearance and the command palette pick it up.
+ */
+import "./sentra.css";
+import "./cyber.css";
+import "./midnight.css";
+
+export interface ThemeDef {
+  id: string;
+  label: string;
+  description: string;
+  /** Swatches for the picker: [background, primary, accent, danger] in dark mode. */
+  swatch: [string, string, string, string];
+}
+
+export const THEMES = [
+  {
+    id: "sentra",
+    label: "Sentra",
+    description: "Teal-black console, mint for safe, coral for danger",
+    swatch: ["#070b0a", "#5eead4", "#2dd4bf", "#f87171"],
+  },
+  {
+    id: "cyber",
+    label: "Cyber",
+    description: "Ink blue with an electric cyan to violet brand",
+    swatch: ["#07090d", "#22d3ee", "#a78bfa", "#fb7185"],
+  },
+  {
+    id: "midnight",
+    label: "Midnight",
+    description: "Neutral graphite with an indigo accent",
+    swatch: ["#09090b", "#818cf8", "#c084fc", "#f87171"],
+  },
+] as const satisfies readonly ThemeDef[];
+
+export type ThemeId = (typeof THEMES)[number]["id"];
+export const DEFAULT_THEME: ThemeId = "sentra";

@@ -19,7 +19,24 @@ pub static PERSISTENCE: AtomicBool = AtomicBool::new(false);
 
 /// Holding this local port = being the one guard on this PC (CLI or app).
 static LOCK: OnceLock<TcpListener> = OnceLock::new();
+/// Set when the guard threads run in this process (with or without the port).
+static STARTED: OnceLock<()> = OnceLock::new();
+const LOCK_PORT: u16 = 47913;
 const LOCK_ADDR: &str = "127.0.0.1:47913";
+
+/// Who holds the guard port right now: (pid, lowercase exe name).
+fn lock_holder() -> Option<(u32, String)> {
+    use netstat2::{get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo, TcpState};
+    let socks = get_sockets_info(AddressFamilyFlags::IPV4, ProtocolFlags::TCP).ok()?;
+    let pid = socks.into_iter().find_map(|s| match &s.protocol_socket_info {
+        ProtocolSocketInfo::Tcp(t) if t.local_port == LOCK_PORT && t.state == TcpState::Listen => {
+            s.associated_pids.first().copied()
+        }
+        _ => None,
+    })?;
+    let name = crate::procwatch::process_info(pid).map(|i| i.0).unwrap_or_default();
+    Some((pid, name))
+}
 
 /// Which protection layers are on.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -47,7 +64,7 @@ pub struct GuardState {
 }
 
 pub fn start(cfg: Config) -> anyhow::Result<()> {
-    if LOCK.get().is_none() {
+    if STARTED.get().is_none() {
         // Retry briefly: an app relaunching itself as admin needs the old instance to exit first.
         let mut listener = None;
         for _ in 0..20 {
@@ -57,10 +74,42 @@ pub fn start(cfg: Config) -> anyhow::Result<()> {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
-        let listener = listener.ok_or_else(|| {
-            anyhow::anyhow!("another ClickGuard guard is already running (the app or `clickguard watch`)")
-        })?;
-        if LOCK.set(listener).is_ok() {
+        match listener {
+            Some(l) => {
+                let _ = LOCK.set(l);
+            }
+            None => {
+                // Only a real ClickGuard holding the port means "already running". Anything else
+                // squatting on it must not be able to switch protection off: run without the lock.
+                let holder = lock_holder();
+                let is_clickguard = holder
+                    .as_ref()
+                    .map(|(_, n)| n == "clickguard.exe" || n == "clickguard-app.exe")
+                    .unwrap_or(false);
+                if is_clickguard || holder.is_none() {
+                    anyhow::bail!("another ClickGuard guard is already running (the app or `clickguard watch`)");
+                }
+                let (pid, name) = holder.unwrap_or_default();
+                store::log_event_meta(
+                    "guard",
+                    Severity::High,
+                    &format!("guard port {LOCK_PORT} is held by {name} (pid {pid}); starting the guard anyway"),
+                    "A program that is not ClickGuard took ClickGuard's single-instance port. Malware does this to keep protection off.",
+                    store::EventMeta {
+                        kind: Some("evasion".into()),
+                        pid: Some(pid),
+                        process: Some(name.clone()),
+                        target: Some(format!("ClickGuard port {LOCK_PORT}")),
+                        ..Default::default()
+                    },
+                );
+                store::notify(
+                    "ClickGuard: something tried to block protection",
+                    &format!("{name} (pid {pid}) took ClickGuard's port. The guard started anyway; check that program."),
+                );
+            }
+        }
+        if STARTED.set(()).is_ok() {
             std::thread::spawn(clipboard::run);
             std::thread::spawn(procwatch::run);
             std::thread::spawn(net::run);
@@ -85,7 +134,7 @@ pub fn set(c: Config) {
 
 pub fn state() -> GuardState {
     GuardState {
-        running: LOCK.get().is_some(),
+        running: STARTED.get().is_some(),
         config: Config {
             clipboard: CLIPBOARD.load(Relaxed),
             process: PROCESS.load(Relaxed),
@@ -99,7 +148,24 @@ pub fn state() -> GuardState {
 
 fn alert_new(known: &mut std::collections::HashSet<String>, f: &scan::Finding, source: &str, title: &str) {
     if known.insert(format!("{}|{}", f.area, f.location)) {
-        store::log_event(source, f.severity, &format!("{} {}", f.area, f.location), &f.evidence);
+        let path = match &f.fix {
+            Some(scan::Fix::Quarantine { path }) => Some(path.display().to_string()),
+            Some(scan::Fix::BlockProgram { path }) => Some(path.clone()),
+            _ => None,
+        };
+        store::log_event_meta(
+            source,
+            f.severity,
+            &format!("{} {}", f.area, f.location),
+            &f.evidence,
+            store::EventMeta {
+                kind: Some(if source == "tamper" { "tamper".into() } else { "persistence".into() }),
+                target: Some(f.location.clone()),
+                path,
+                rules: vec![f.reason.clone()],
+                ..Default::default()
+            },
+        );
         store::notify(title, &format!("{}: {}. Open ClickGuard > Scan & Clean.", f.location, f.reason));
     }
 }

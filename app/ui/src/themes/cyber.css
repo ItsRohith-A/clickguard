@@ -1,0 +1,74 @@
+/*
+ * Theme: Cyber
+ * Ink blue surfaces with an electric cyan to violet brand.
+ *
+ * A theme is only colours, glows and shadows. To make a new one: copy this file, rename the
+ * id in both selectors, change the values, then register it in themes/index.ts (one import, one entry).
+ * Tokens every theme must set are listed in themes/README.md.
+ */
+
+[data-theme="cyber"] {
+  --background: #f3f5f9;
+  --sidebar: #eaeef4;
+  --foreground: #0d1220;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #e6eaf1;
+  --muted-foreground: #586378;
+  --border: #dde2eb;
+  --border-strong: #c9d0dc;
+  --input: #ffffff;
+  --primary: #0891b2;
+  --primary-foreground: #ffffff;
+  --brand-2: #7c3aed;
+  --ok: #15803d;
+  --info: #2563eb;
+  --sev-low: #475569;
+  --sev-medium: #a16207;
+  --sev-high: #c2410c;
+  --sev-critical: #be123c;
+  --danger: #be123c;
+  --danger-foreground: #ffffff;
+  --shade: oklch(0.3 0.03 260 / 0.3);
+  --glass: rgb(255 255 255 / 0.72);
+  --glass-border: rgb(15 23 42 / 0.08);
+  --grid-line: rgb(15 23 42 / 0.045);
+  --glow-1: rgb(8 145 178 / 0.12);
+  --glow-2: rgb(124 58 237 / 0.08);
+  --elev-1: 0 1px 2px rgb(15 23 42 / 0.06);
+  --elev-2: 0 12px 32px -12px rgb(15 23 42 / 0.18), 0 2px 6px rgb(15 23 42 / 0.05);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+[data-theme="cyber"].dark {
+  --background: #07090d;
+  --sidebar: #090c12;
+  --foreground: #e8edf5;
+  --card: #0e121a;
+  --popover: #121722;
+  --muted: #161c28;
+  --muted-foreground: #8b96aa;
+  --border: #1b2230;
+  --border-strong: #273042;
+  --input: #0b0f16;
+  --primary: #22d3ee;
+  --primary-foreground: #04131a;
+  --brand-2: #a78bfa;
+  --ok: #34d399;
+  --info: #60a5fa;
+  --sev-low: #94a3b8;
+  --sev-medium: #fbbf24;
+  --sev-high: #fb923c;
+  --sev-critical: #fb7185;
+  --danger: #f43f5e;
+  --danger-foreground: #ffffff;
+  --shade: #000000;
+  --glass: rgb(17 22 32 / 0.62);
+  --glass-border: rgb(255 255 255 / 0.07);
+  --grid-line: rgb(148 163 184 / 0.045);
+  --glow-1: rgb(34 211 238 / 0.10);
+  --glow-2: rgb(167 139 250 / 0.08);
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --elev-2: 0 20px 48px -16px rgb(0 0 0 / 0.75), 0 4px 14px rgb(0 0 0 / 0.35);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.045);
+}

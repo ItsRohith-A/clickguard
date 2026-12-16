@@ -62,6 +62,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Alerts correlated into incidents (last 14 days)
+    Incidents,
+    /// Scan every running process (rules, masquerading names, unsigned user-folder programs…)
+    Ps {
+        /// List every process, not only suspicious ones
+        #[arg(long)]
+        all: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove an existing infection: kill payloads, delete malicious autoruns/tasks,
     /// quarantine dropped files, strip the Deno loader, scrub history (backed up first)
     Clean {
@@ -185,6 +196,8 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Scan { json } => std::process::exit(scan::run(json)?),
+        Cmd::Incidents => clickguard::incidents::command(),
+        Cmd::Ps { all, json } => std::process::exit(clickguard::procscan::command(all, json)?),
         Cmd::Clean { yes, include_medium, remove_deno, no_defender_scan } => {
             std::process::exit(clean::run(yes, include_medium, remove_deno, !no_defender_scan)?)
         }

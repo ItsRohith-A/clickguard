@@ -52,7 +52,10 @@ pub fn run() {
                 continue;
             }
             let name = p.name().to_string_lossy().to_lowercase();
-            if !WATCHED.contains(&name.as_str()) {
+            let exe = p.exe().map(|e| e.display().to_string()).unwrap_or_default();
+            // Known shells by name, plus anything running from a user-writable folder: a copy of
+            // powershell.exe renamed to %TEMP%\x.exe must not slip past a name list.
+            if !WATCHED.contains(&name.as_str()) && !crate::net::user_writable(&exe) {
                 continue;
             }
             let cmd = cmdline(p);
@@ -80,7 +83,9 @@ pub fn run() {
             }
 
             // A child (winget, deno, hidden powershell) of a malicious parent is malicious too.
-            if rules::max_severity(&hits) < Some(Severity::Critical) {
+            // conhost.exe is the console window Windows attaches to every console program, not
+            // something the parent chose to run: flagging it is noise.
+            if rules::max_severity(&hits) < Some(Severity::Critical) && name != "conhost.exe" {
                 if let Some(pp) = p.parent().and_then(|pp| sys.process(pp)) {
                     let pcmd = cmdline(pp);
                     if rules::max_severity(&rules::analyze(&pcmd, &allow)) == Some(Severity::Critical) {
@@ -101,11 +106,21 @@ pub fn run() {
             let killing = kill && !first_pass && max == Severity::Critical;
             let ids: Vec<&str> = hits.iter().map(|h| h.rule).collect();
             let action = if killing { "KILLED" } else { "DETECTED" };
-            store::log_event(
+            store::log_event_meta(
                 "process",
                 max,
                 &format!("{action} {name} pid {pid} (parent {parent}) [{}]", ids.join(", ")),
                 &cmd,
+                store::EventMeta {
+                    kind: Some("exec".into()),
+                    pid: Some(pid.as_u32()),
+                    process: Some(name.clone()),
+                    path: (!exe.is_empty()).then(|| exe.clone()),
+                    parent: (!parent.is_empty()).then(|| parent.clone()),
+                    rules: ids.iter().map(|r| r.to_string()).collect(),
+                    action: Some(if killing { "killed".into() } else { "detected".into() }),
+                    ..Default::default()
+                },
             );
             store::notify(
                 &format!("ClickGuard {} {name}", action.to_lowercase()),
@@ -135,7 +150,7 @@ fn snapshot() -> Option<System> {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
-        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+        ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always).with_exe(UpdateKind::Always),
     );
     Some(sys)
 }
@@ -147,7 +162,8 @@ pub fn find_running(allow: &rules::Allowlist) -> Vec<(u32, String, String, Vec<H
     let mut out = Vec::new();
     for (pid, p) in sys.processes() {
         let name = p.name().to_string_lossy().to_lowercase();
-        if *pid == me || !WATCHED.contains(&name.as_str()) {
+        let exe = p.exe().map(|e| e.display().to_string()).unwrap_or_default();
+        if *pid == me || (!WATCHED.contains(&name.as_str()) && !crate::net::user_writable(&exe)) {
             continue;
         }
         let cmd = cmdline(p);
@@ -186,13 +202,16 @@ pub fn kill_pid_tree(pid: u32) -> bool {
 }
 
 /// Kill a process and every descendant (hidden child PowerShell, deno, etc.), children first.
+/// Windows reuses PIDs: a "child" that started before its parent is an unrelated process that
+/// inherited a dead parent's PID, so it is skipped.
 fn kill_tree(sys: &System, root: Pid) {
     let mut order = vec![root];
     let mut i = 0;
     while i < order.len() {
         let cur = order[i];
+        let cur_start = sys.process(cur).map(|p| p.start_time()).unwrap_or(0);
         for (cpid, c) in sys.processes() {
-            if c.parent() == Some(cur) && !order.contains(cpid) {
+            if c.parent() == Some(cur) && c.start_time() >= cur_start && !order.contains(cpid) {
                 order.push(*cpid);
             }
         }
