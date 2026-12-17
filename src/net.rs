@@ -33,6 +33,10 @@ pub struct Conn {
     pub reasons: Vec<String>,
     pub signed: Option<bool>,
     pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen_label: Option<String>,
 }
 
 static RECENT: LazyLock<Mutex<VecDeque<Conn>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -443,7 +447,17 @@ pub fn run() {
                 let (name, path) = info(pid);
                 let domain = domain_of(&ip);
                 let signed = sigs.get(&path).copied().flatten();
-                let (severity, reasons) = classify(&name, &path, &ip, port, domain.as_deref(), signed);
+                let (severity, mut reasons) = classify(&name, &path, &ip, port, domain.as_deref(), signed);
+                let rep = if severity >= Some(Severity::Medium) {
+                    crate::reputation::record_if_budgeted(&path, None)
+                } else {
+                    crate::reputation::lookup_path(&path)
+                };
+                if let Some(ref info) = rep {
+                    if info.is_fresh_24h && signed == Some(false) && user_writable(&path) {
+                        reasons.push(format!("fresh program ({})", info.first_seen_label));
+                    }
+                }
                 let mut c = Conn {
                     time: chrono::Local::now().to_rfc3339(),
                     pid,
@@ -456,6 +470,8 @@ pub fn run() {
                     reasons,
                     signed,
                     action: None,
+                    first_seen: rep.as_ref().map(|r| r.first_seen.clone()),
+                    first_seen_label: rep.map(|r| r.first_seen_label),
                 };
                 respond(&mut c, first_pass);
                 let mut r = RECENT.lock().unwrap();
@@ -515,9 +531,10 @@ fn respond(c: &mut Conn, first_pass: bool) {
             ..Default::default()
         },
     );
-    store::notify(
+    store::notify_with_action(
         &format!("ClickGuard: suspicious connection by {}", c.process),
         &format!("{} → {target}. {}", c.process, c.reasons.first().cloned().unwrap_or_default()),
+        Some("open:incidents"),
     );
 }
 

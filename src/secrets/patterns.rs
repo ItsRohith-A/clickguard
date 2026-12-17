@@ -373,6 +373,39 @@ pub fn scan_text(text: &str) -> Vec<SecretHit> {
     hits
 }
 
+/// Static key rotation guidance (never performs network calls; maps pattern ID or key name to official provider console).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RotationTarget {
+    pub provider: String,
+    pub console_url: String,
+}
+
+pub fn rotation_target(key_or_pattern: &str) -> Option<RotationTarget> {
+    let k = key_or_pattern.to_lowercase();
+    let table: &[(&[&str], &str, &str)] = &[
+        (&["github", "ghp_", "github_pat"], "GitHub", "https://github.com/settings/tokens"),
+        (&["gitlab", "glpat"], "GitLab", "https://gitlab.com/-/user_settings/personal_access_tokens"),
+        (&["stripe", "sk_live", "sk_test", "rk_live"], "Stripe", "https://dashboard.stripe.com/apikeys"),
+        (&["openai", "sk-proj"], "OpenAI", "https://platform.openai.com/api-keys"),
+        (&["anthropic", "sk-ant"], "Anthropic", "https://console.anthropic.com/settings/keys"),
+        (&["aws_", "aws-", "akia", "asia"], "AWS IAM", "https://console.aws.amazon.com/iam/home#/security_credentials"),
+        (&["google", "gemini", "aiza"], "Google Cloud", "https://console.cloud.google.com/apis/credentials"),
+        (&["slack", "xox"], "Slack", "https://api.slack.com/apps"),
+        (&["npm"], "npm", "https://www.npmjs.com/settings/~/tokens"),
+        (&["sendgrid", "sg."], "SendGrid", "https://app.sendgrid.com/settings/api_keys"),
+        (&["twilio"], "Twilio", "https://console.twilio.com/"),
+    ];
+    for (needles, provider, url) in table {
+        if needles.iter().any(|n| k.contains(n)) {
+            return Some(RotationTarget {
+                provider: (*provider).to_string(),
+                console_url: (*url).to_string(),
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

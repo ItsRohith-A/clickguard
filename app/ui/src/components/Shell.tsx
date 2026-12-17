@@ -2,25 +2,26 @@ import {
   Activity,
   AlertOctagon,
   Bell,
-  ChevronRight,
-  Monitor,
-  Palette,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Siren,
   CheckCircle2,
+  ChevronRight,
   Cpu,
   Globe2,
+  History,
   Info,
   KeyRound,
   LayoutDashboard,
-  Lock,
+  Monitor,
   type LucideIcon,
   Moon,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
   Radar,
-  ShieldCheck,
+  Search,
+  Settings,
   ShieldHalf,
+  Siren,
+  Sparkles,
   Sun,
   TriangleAlert,
   Wrench,
@@ -29,7 +30,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../lib/ipc";
-import { cx, fmtNum, fmtTime } from "../lib/format";
+import { cx, fmtTime } from "../lib/format";
 import { type Page, useApp } from "../lib/store";
 import { THEMES, setThemeId, setThemePref, useResolvedTheme } from "../lib/theme";
 import type { ApprovalDecision, PendingApproval } from "../lib/types";
@@ -37,33 +38,38 @@ import { ThemePicker } from "./Appearance";
 import { Button, Drawer, IconButton, Kbd } from "./ui";
 
 export const NAV: Array<{ id: Page; label: string; icon: LucideIcon; hint: string }> = [
-  { id: "incidents", label: "Incidents", icon: Siren, hint: "Alerts correlated into cases" },
-  { id: "overview", label: "Overview", icon: LayoutDashboard, hint: "Protection score and live status" },
+  { id: "overview", label: "Dashboard", icon: LayoutDashboard, hint: "System health, threat forecast, and workloads" },
+  { id: "incidents", label: "Alerts & Incidents", icon: Siren, hint: "Alerts correlated into attack-path cases" },
   { id: "processes", label: "Processes", icon: Cpu, hint: "Scan every running process" },
-  { id: "network", label: "Network", icon: Globe2, hint: "Outbound connections and firewall" },
-  { id: "secrets", label: "Secrets", icon: KeyRound, hint: "Plaintext .env files, keys and tokens" },
+  { id: "network", label: "Network", icon: Globe2, hint: "Outbound connections, ETW DNS, and firewall" },
+  { id: "secrets", label: "Secrets Vault", icon: KeyRound, hint: "DPAPI encrypted vaults, .env stubs & decoys" },
   { id: "scan", label: "Scan & Clean", icon: Radar, hint: "Find and remove infection traces" },
   { id: "protection", label: "Protection", icon: ShieldHalf, hint: "Layers, tripwire, hardening" },
-  { id: "activity", label: "Activity", icon: Activity, hint: "Everything ClickGuard did" },
-  { id: "tools", label: "Tools", icon: Wrench, hint: "Check text, allowlist, data" },
+  { id: "persistence", label: "Persistence", icon: History, hint: "Autoruns, scheduled tasks & startup snapshot diff" },
+  { id: "activity", label: "Activity Logs", icon: Activity, hint: "Everything ClickGuard did" },
+  { id: "tools", label: "Tools", icon: Wrench, hint: "Command analyzer, blocked paste, allowlist" },
+];
+
+const ALL_NAV: Array<{ id: Page; label: string; icon: LucideIcon; hint: string }> = [
+  ...NAV,
+  { id: "settings", label: "Settings", icon: Settings, hint: "Vault auto-lock, appearance, startup & data folder" },
 ];
 
 export function Logo({ compact }: { compact?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <span className="relative grid size-9 place-items-center" aria-hidden>
-        <svg viewBox="0 0 32 32" className="size-8 drop-shadow-[0_0_12px_var(--glow-1)]">
-          <defs>
-            <linearGradient id="logo-g" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stopColor="var(--primary)" />
-              <stop offset="1" stopColor="var(--brand-2)" />
-            </linearGradient>
-          </defs>
-          <path d="M16 2 L28 16 L16 30 L4 16 Z" fill="url(#logo-g)" />
-          <path d="M16 2 L16 30 L4 16 Z" fill="black" fillOpacity="0.28" />
-        </svg>
+      <span className="grid grid-cols-3 gap-[3px] p-1" aria-hidden>
+        {Array.from({ length: 9 }).map((_, i) => (
+          <span
+            key={i}
+            className={cx(
+              "size-[4px] rounded-full",
+              i === 4 ? "bg-primary shadow-[0_0_8px_var(--primary)]" : "bg-foreground/85",
+            )}
+          />
+        ))}
       </span>
-      {compact ? <span className="sr-only">ClickGuard</span> : <span className="text-[15px] font-extrabold tracking-tight">ClickGuard</span>}
+      {compact ? <span className="sr-only">clickguard</span> : <span className="text-[16px] font-bold tracking-tight lowercase">clickguard</span>}
     </div>
   );
 }
@@ -81,8 +87,11 @@ export function Sidebar() {
   const secretsScan = useApp((s) => s.secretsScan);
   const open = useApp((s) => s.sidebarOpen);
   const setOpen = useApp((s) => s.setSidebarOpen);
-  const setThemePanelOpen = useApp((s) => s.setThemePanelOpen);
+  const setGuard = useApp((s) => s.setGuard);
+  const lockVault = useApp((s) => s.lockVault);
   const running = status?.guard.running ?? false;
+  const vault = status?.vault;
+  const isAdmin = status?.harden.is_admin ?? false;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -104,7 +113,7 @@ export function Sidebar() {
   const g = status?.guard;
   const layers = g ? [g.clipboard, g.process, g.network, g.tripwire].filter(Boolean).length : 0;
 
-  const item = "group relative flex h-11 w-full cursor-pointer items-center rounded-xl transition-colors duration-150";
+  const item = "group relative flex h-10 w-full cursor-pointer items-center rounded-lg transition-colors duration-150";
   const tooltip =
     "pointer-events-none absolute left-[calc(100%+12px)] z-50 rounded-lg border border-border bg-popover px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-foreground opacity-0 shadow-[var(--elev-2)] transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100";
 
@@ -112,20 +121,27 @@ export function Sidebar() {
     <aside
       aria-label="Sidebar"
       className={cx(
-        // z-30: tooltips and the sidebar sit above the page (its glass panels make their own layers).
-        "relative z-30 flex shrink-0 flex-col gap-5 border-r border-border bg-sidebar/80 py-4 backdrop-blur-xl transition-[width] duration-200 ease-out",
-        open ? "w-[232px] px-3" : "w-[68px] items-center px-0",
+        "relative z-30 flex shrink-0 flex-col gap-3 border-r border-border bg-sidebar py-4 transition-[width] duration-200 ease-out",
+        open ? "w-[228px] px-3" : "w-[68px] items-center px-0",
       )}
     >
-      <div className={cx("flex h-9 items-center", open ? "px-1.5" : "justify-center")}>
+      <div className={cx("flex h-9 items-center justify-between", open ? "px-1.5" : "justify-center")}>
         <Logo compact={!open} />
+        {open ? (
+          <IconButton
+            label="Collapse sidebar (Ctrl+B)"
+            icon={PanelLeftClose}
+            className="size-7 text-muted-foreground"
+            onClick={() => setOpen(false)}
+          />
+        ) : null}
       </div>
 
-      <nav aria-label="Main" className={cx("flex flex-col gap-1", open ? "" : "w-11 items-center")}>
-        {open ? <div className="eyebrow mb-1 px-3">Monitor</div> : null}
+      <nav aria-label="Main" className={cx("flex flex-col gap-0.5", open ? "" : "w-11 items-center")}>
         {NAV.map((n) => {
           const active = page === n.id;
           const badge = badges[n.id] ?? 0;
+          const isNetLive = n.id === "network" && (g?.running ?? false);
           return (
             <button
               key={n.id}
@@ -135,16 +151,22 @@ export function Sidebar() {
               aria-label={badge ? `${n.label}, ${badge} need attention` : n.label}
               className={cx(
                 item,
-                open ? "gap-3 px-3" : "justify-center",
-                active ? "bg-primary/[0.12] text-primary ring-1 ring-primary/25" : "text-muted-foreground hover:bg-fg/[0.06] hover:text-foreground",
+                open ? "gap-2.5 px-2.5" : "justify-center",
+                active ? "bg-fg/[0.08] text-foreground ring-1 ring-fg/[0.07]" : "text-muted-foreground hover:bg-fg/[0.045] hover:text-foreground",
               )}
             >
-              <n.icon className="size-[19px] shrink-0" aria-hidden />
+              <n.icon className={cx("size-[17px] shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-hidden />
               {open ? (
                 <>
-                  <span className={cx("flex-1 truncate text-left text-[13.5px]", active ? "font-semibold text-foreground" : "font-medium")}>{n.label}</span>
-                  {badge > 0 ? (
-                    <span className="tabular rounded-md bg-sev-critical/15 px-1.5 font-mono text-[11px] font-semibold text-sev-critical">{badge}</span>
+                  <span className={cx("flex-1 truncate text-left text-[13px]", active ? "font-semibold text-foreground" : "font-medium")}>{n.label}</span>
+                  {isNetLive ? (
+                    <span className="rounded-full bg-ok/15 px-2 py-0.5 text-[10px] font-semibold text-ok">Live</span>
+                  ) : badge > 0 ? (
+                    n.id === "incidents" ? (
+                      <span className="size-2 rounded-full bg-sev-medium" title={`${badge} open`} aria-hidden />
+                    ) : (
+                      <span className="tabular rounded-full bg-sev-medium/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-sev-medium">{badge}</span>
+                    )
                   ) : null}
                 </>
               ) : (
@@ -162,54 +184,78 @@ export function Sidebar() {
       </nav>
 
       <div className={cx("mt-auto flex flex-col gap-1", open ? "" : "w-11 items-center")}>
+        <button
+          type="button"
+          onClick={() => setPage("settings")}
+          aria-current={page === "settings" ? "page" : undefined}
+          aria-label="Settings"
+          className={cx(
+            item,
+            open ? "gap-2.5 px-2.5" : "justify-center",
+            page === "settings" ? "bg-fg/[0.08] text-foreground ring-1 ring-fg/[0.07]" : "text-muted-foreground hover:bg-fg/[0.045] hover:text-foreground",
+          )}
+        >
+          <Settings className="size-[17px] shrink-0" aria-hidden />
+          {open ? <span className="flex-1 text-left text-[13px] font-medium">Settings</span> : <span role="tooltip" className={tooltip}>Settings</span>}
+        </button>
+
+        {!open ? (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            aria-label="Expand sidebar"
+            className={cx(item, "justify-center text-muted-foreground hover:bg-fg/[0.045] hover:text-foreground")}
+          >
+            <PanelLeftOpen className="size-[17px] shrink-0" aria-hidden />
+            <span role="tooltip" className={tooltip}>Expand Ctrl B</span>
+          </button>
+        ) : null}
+
         {open ? (
-          <div className="glass mb-2 flex items-center gap-3 p-3">
-            <span className={cx("grid size-9 shrink-0 place-items-center rounded-full ring-1", running ? "bg-ok/10 ring-ok/30" : "bg-sev-critical/10 ring-sev-critical/30")}>
+          <div className="my-1.5 rounded-xl border border-info/25 bg-[linear-gradient(145deg,color-mix(in_oklab,var(--info)_30%,var(--card))_0%,color-mix(in_oklab,var(--info)_14%,var(--card))_60%,var(--card)_100%)] p-3 text-foreground shadow-[var(--elev-1)]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-bold">{running ? "Vault & Guard Active" : "Guard Paused"}</span>
               <span className={cx("live-dot", running ? "text-ok" : "text-sev-critical")} aria-hidden />
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
+              {running ? `${layers}/4 real-time layers armed${vault?.any_unlocked ? " · Vault session unlocked" : ""}` : "Real-time clipboard and process shields off"}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (vault?.any_unlocked) {
+                  void lockVault();
+                } else if (!running) {
+                  void setGuard({ clipboard: true, process: true, network: true });
+                } else {
+                  setPage("protection");
+                }
+              }}
+              className="mt-2.5 flex h-7 w-full cursor-pointer items-center justify-center rounded-lg border border-fg/15 bg-fg/[0.07] text-[11.5px] font-semibold text-foreground transition-colors hover:bg-fg/[0.12]"
+            >
+              {vault?.any_unlocked ? "Lock Vault Now" : running ? "Manage Protection" : "Arm Real-Time Guard"}
+            </button>
+          </div>
+        ) : null}
+
+        {open ? (
+          <div className="flex items-center gap-2.5 px-1.5 pt-1">
+            <span className="grid size-7 shrink-0 place-items-center rounded-full border border-border bg-card text-[10.5px] font-bold text-primary">
+              PC
             </span>
-            <span className="min-w-0 leading-tight">
-              <span className="block text-[13px] font-semibold">{running ? "Guard active" : "Guard stopped"}</span>
-              <span className="block text-[11.5px] text-muted-foreground">{running ? `${layers} of 4 layers on` : "You are not protected"}</span>
-            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="truncate text-[12px] font-semibold text-foreground">This PC</div>
+              <div className="truncate text-[10.5px] text-muted-foreground">{isAdmin ? "Administrator · UAC Elevated" : "Standard User"}</div>
+            </div>
           </div>
         ) : (
           <span
-            className={cx("mb-2 grid size-10 place-items-center rounded-full ring-1", running ? "bg-ok/10 ring-ok/30" : "bg-sev-critical/10 ring-sev-critical/30")}
-            role="img"
-            aria-label={running ? "Guard active" : "Guard stopped"}
+            className={cx("mt-1 grid size-9 place-items-center rounded-full ring-1", running ? "bg-ok/10 ring-ok/30" : "bg-sev-critical/10 ring-sev-critical/30")}
             title={running ? "Guard active" : "Guard stopped"}
           >
             <span className={cx("live-dot", running ? "text-ok" : "text-sev-critical")} aria-hidden />
           </span>
         )}
-        <button
-          type="button"
-          onClick={() => setThemePanelOpen(true)}
-          aria-label="Theme"
-          className={cx(item, open ? "gap-3 px-3" : "justify-center", "text-muted-foreground hover:bg-fg/[0.06] hover:text-foreground")}
-        >
-          <Palette className="size-[18px] shrink-0" aria-hidden />
-          {open ? <span className="flex-1 text-left text-[13.5px] font-medium">Theme</span> : <span role="tooltip" className={tooltip}>Theme</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => setOpen(!open)}
-          aria-label={open ? "Collapse sidebar" : "Expand sidebar"}
-          aria-expanded={open}
-          className={cx(item, open ? "gap-3 px-3" : "justify-center", "text-muted-foreground hover:bg-fg/[0.06] hover:text-foreground")}
-        >
-          {open ? <PanelLeftClose className="size-[18px] shrink-0" aria-hidden /> : <PanelLeftOpen className="size-[18px] shrink-0" aria-hidden />}
-          {open ? (
-            <>
-              <span className="flex-1 text-left text-[13.5px] font-medium">Collapse</span>
-              <Kbd>Ctrl B</Kbd>
-            </>
-          ) : (
-            <span role="tooltip" className={tooltip}>
-              Expand <span className="ml-1 text-muted-foreground">Ctrl B</span>
-            </span>
-          )}
-        </button>
       </div>
     </aside>
   );
@@ -232,20 +278,6 @@ export function ThemePanel() {
     >
       <ThemePicker columns={1} />
     </Drawer>
-  );
-}
-
-function Clock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone.split("/").pop()?.replace("_", " ");
-  return (
-    <span className="tabular hidden font-mono text-[12px] text-muted-foreground min-[1440px]:inline" aria-label="Local time">
-      {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })} {tz}
-    </span>
   );
 }
 
@@ -336,17 +368,17 @@ function NotificationBell() {
 export function TopBar() {
   const page = useApp((s) => s.page);
   const status = useApp((s) => s.status);
-  const procScan = useApp((s) => s.procScan);
   const incidents = useApp((s) => s.incidents);
   const selected = useApp((s) => s.selectedIncident);
   const fail = useApp((s) => s.fail);
   const setPaletteOpen = useApp((s) => s.setPaletteOpen);
   const lockVault = useApp((s) => s.lockVault);
   const setPage = useApp((s) => s.setPage);
+  const runSense = useApp((s) => s.runSense);
+  const senseRunning = useApp((s) => s.senseRunning);
   const theme = useResolvedTheme();
-  const nav = NAV.find((n) => n.id === page);
+  const nav = ALL_NAV.find((n) => n.id === page);
   const isAdmin = status?.harden.is_admin ?? false;
-  const watching = procScan?.total ?? status?.net.processes ?? 0;
   const showInc = page === "incidents" && selected && incidents?.incidents.some((i) => i.id === selected);
   const vault = status?.vault;
   const fmtMMSS = (secs: number | null | undefined) => {
@@ -357,8 +389,9 @@ export function TopBar() {
   };
 
   return (
-    <header className="flex h-16 shrink-0 items-center gap-4 border-b border-border px-6">
-      <nav aria-label="Breadcrumb" className="flex min-w-[150px] flex-1 items-center gap-2 text-[14px] whitespace-nowrap">
+    <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
+      <nav aria-label="Breadcrumb" className="flex min-w-[140px] flex-1 items-center gap-2 text-[14px] whitespace-nowrap">
+        {nav ? <nav.icon className="size-4 text-muted-foreground" aria-hidden /> : null}
         <span className={cx("shrink-0", showInc ? "text-muted-foreground" : "font-semibold")}>{nav?.label}</span>
         {showInc ? (
           <>
@@ -366,63 +399,55 @@ export function TopBar() {
             <span className="font-mono text-[13px] font-semibold">{selected}</span>
           </>
         ) : null}
+        {vault?.any_unlocked ? (
+          <span className="ml-2 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-ok/12 pr-1.5 pl-2.5 text-[11px] font-semibold text-ok ring-1 ring-ok/25">
+            <button type="button" onClick={() => setPage("secrets")} className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap hover:underline">
+              <span className="size-1.5 rounded-full bg-ok" aria-hidden />
+              <span className="tabular font-mono">Vault Unlocked · {fmtMMSS(vault.remaining_secs)}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void lockVault()}
+              className="inline-flex h-4 cursor-pointer items-center rounded-full bg-ok/20 px-1.5 text-[10px] font-semibold text-ok hover:bg-ok/30"
+            >
+              Lock
+            </button>
+          </span>
+        ) : null}
       </nav>
+
       <button
         type="button"
         onClick={() => setPaletteOpen(true)}
-        className="hidden h-10 w-[230px] shrink cursor-pointer min-[1500px]:w-[340px] items-center gap-2.5 rounded-xl border border-border bg-fg/[0.025] px-3.5 text-[13px] text-muted-foreground transition-colors hover:border-border-strong lg:flex"
+        className="hidden h-8 w-[220px] shrink cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 text-[12px] text-muted-foreground transition-colors hover:border-border-strong min-[1500px]:w-[280px] lg:flex"
       >
-        <Search className="size-4" aria-hidden />
-        <span className="flex-1 truncate text-left">Search pages and actions…</span>
+        <Search className="size-3.5" aria-hidden />
+        <span className="flex-1 truncate text-left">Search anything…</span>
         <Kbd>Ctrl K</Kbd>
       </button>
-      <span className="hidden h-9 items-center gap-2 rounded-full bg-ok/[0.08] px-3.5 font-mono text-[12px] text-ok ring-1 ring-ok/25 md:inline-flex">
-        <span className={cx("live-dot", status?.guard.running ? "text-ok" : "text-sev-critical")} aria-hidden />
-        {status?.guard.running ? `Watching ${fmtNum(watching)} processes` : "Guard stopped"}
-      </span>
-      {vault?.any_unlocked ? (
-        <span className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-primary/[0.1] pr-1.5 pl-3 text-[12px] font-medium text-primary ring-1 ring-primary/25">
-          <button
-            type="button"
-            onClick={() => setPage("secrets")}
-            className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap hover:underline"
-          >
-            <KeyRound className="size-3.5" aria-hidden />
-            <span className="tabular font-mono">Vault unlocked · {fmtMMSS(vault.remaining_secs)}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void lockVault()}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-full bg-primary/15 px-2 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/25"
-          >
-            <Lock className="size-3" aria-hidden />
-            Lock now
-          </button>
-        </span>
-      ) : null}
-      <Clock />
+
+      <Button
+        size="sm"
+        variant="subtle"
+        icon={Sparkles}
+        busy={senseRunning}
+        onClick={() => void runSense()}
+      >
+        {senseRunning ? "Sensing…" : "Run Sense"}
+      </Button>
+
       <NotificationBell />
       <IconButton
         label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
         icon={theme === "dark" ? Sun : Moon}
-        className="size-9 rounded-xl border border-border"
+        className="size-8 rounded-lg border border-border bg-card"
         onClick={() => setThemePref(theme === "dark" ? "light" : "dark")}
       />
-      {isAdmin ? (
-        <span className="flex items-center gap-2.5">
-          <span className="grid size-9 place-items-center rounded-full bg-ok/10 text-ok ring-1 ring-ok/30">
-            <ShieldCheck className="size-4" aria-hidden />
-          </span>
-          <span className="hidden leading-tight xl:block">
-            <span className="block text-[12.5px] font-semibold">This PC</span>
-            <span className="block text-[11px] text-muted-foreground">Administrator</span>
-          </span>
-        </span>
-      ) : (
-        <Button size="md" variant="outline" icon={ShieldHalf} onClick={() => api.relaunchAdmin().catch((e) => fail("Could not restart as administrator", e))}>
+      {!isAdmin ? (
+        <Button size="sm" variant="outline" icon={ShieldHalf} onClick={() => api.relaunchAdmin().catch((e) => fail("Could not restart as administrator", e))}>
           Run as admin
         </Button>
-      )}
+      ) : null}
     </header>
   );
 }
@@ -537,7 +562,7 @@ export function CommandPalette() {
 
   const items = useMemo(() => {
     const all: Array<{ id: string; label: string; hint: string; icon: LucideIcon; run: () => void }> = [
-      ...NAV.map((n) => ({ id: n.id, label: n.label, hint: n.hint, icon: n.icon, run: () => setPage(n.id) })),
+      ...ALL_NAV.map((n) => ({ id: n.id, label: n.label, hint: n.hint, icon: n.icon, run: () => setPage(n.id) })),
       { id: "a-scan", label: "Run full system scan", hint: "Scan & Clean", icon: Radar, run: () => { setPage("scan"); void runScan(); } },
       { id: "a-proc", label: "Scan running processes", hint: "Processes", icon: Cpu, run: () => { setPage("processes"); void scanProcesses(); } },
       { id: "a-secrets", label: "Scan for plaintext secrets", hint: "Secrets", icon: KeyRound, run: () => { setPage("secrets"); void scanSecrets(); } },

@@ -101,6 +101,57 @@ pub fn program_files_dirs() -> Vec<String> {
         .collect()
 }
 
+/// A user shell folder as Windows actually resolves it, so folders redirected by OneDrive
+/// ("Known Folder Move") or Group Policy are found. `value` is the name under
+/// `HKCU\...\Explorer\User Shell Folders`: `Personal` (Documents), `Desktop`, `My Pictures`.
+/// Falls back to `%USERPROFILE%\<fallback>`.
+pub fn user_shell_folder(value: &str, fallback: &str) -> Option<std::path::PathBuf> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let from_reg = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+        .and_then(|k| k.get_value::<String, _>(value))
+        .ok()
+        .map(|raw| expand_env(&raw))
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir());
+    from_reg.or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .map(|p| std::path::PathBuf::from(p).join(fallback))
+            .filter(|p| p.is_dir())
+    })
+}
+
+/// Expand `%VAR%` references (REG_EXPAND_SZ values read as plain strings).
+fn expand_env(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(v) if !name.is_empty() => out.push_str(&v),
+                    _ => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// True when `path` is inside `dir` (both compared lowercase).
 pub fn under(path: &str, dir: &str) -> bool {
     let p = path.to_lowercase();

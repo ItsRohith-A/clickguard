@@ -13,6 +13,7 @@
 //! Signatures are checked for programs outside the Windows folder only, and cached.
 
 use crate::net;
+use crate::reputation;
 use crate::rules::{self, Severity};
 use crate::store;
 use crate::util;
@@ -46,6 +47,91 @@ pub struct ProcEntry {
     pub connections: usize,
     pub risk: Option<Severity>,
     pub reasons: Vec<String>,
+    /// Honest 0-100 safety score derived from `SCORE_WEIGHTS` (100 = clean).
+    pub score: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_seen_label: Option<String>,
+}
+
+/// Risk-signal penalties deducted from a baseline score of 100 (clamped 0..=100).
+/// Every process starts at 100; valid vendor signatures add 0 (clean baseline).
+#[derive(Debug, Clone, Copy)]
+pub struct ScoreWeights {
+    pub rule_critical: i32,
+    pub rule_high: i32,
+    pub rule_medium: i32,
+    pub masquerading: i32,
+    pub lookalike: i32,
+    pub unsigned_user_folder: i32,
+    pub fresh_unsigned_user: i32,
+    pub deleted_binary: i32,
+    pub user_script_host: i32,
+    pub office_spawned_shell: i32,
+    pub net_high_or_crit: i32,
+}
+
+pub const SCORE_WEIGHTS: ScoreWeights = ScoreWeights {
+    rule_critical: 50,
+    rule_high: 35,
+    rule_medium: 15,
+    masquerading: 40,
+    lookalike: 30,
+    unsigned_user_folder: 20,
+    fresh_unsigned_user: 15,
+    deleted_binary: 25,
+    user_script_host: 15,
+    office_spawned_shell: 25,
+    net_high_or_crit: 30,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScoreSignals {
+    pub rule_max: Option<Severity>,
+    pub masquerading: bool,
+    pub lookalike: bool,
+    pub unsigned_user_folder: bool,
+    pub fresh_unsigned_user: bool,
+    pub deleted_binary: bool,
+    pub user_script_host: bool,
+    pub office_spawned_shell: bool,
+    pub net_high_or_crit: bool,
+}
+
+pub fn compute_score(sig: ScoreSignals) -> u8 {
+    let mut score: i32 = 100;
+    match sig.rule_max {
+        Some(Severity::Critical) => score -= SCORE_WEIGHTS.rule_critical,
+        Some(Severity::High) => score -= SCORE_WEIGHTS.rule_high,
+        Some(Severity::Medium) => score -= SCORE_WEIGHTS.rule_medium,
+        _ => {}
+    }
+    if sig.masquerading {
+        score -= SCORE_WEIGHTS.masquerading;
+    }
+    if sig.lookalike {
+        score -= SCORE_WEIGHTS.lookalike;
+    }
+    if sig.unsigned_user_folder {
+        score -= SCORE_WEIGHTS.unsigned_user_folder;
+    }
+    if sig.fresh_unsigned_user {
+        score -= SCORE_WEIGHTS.fresh_unsigned_user;
+    }
+    if sig.deleted_binary {
+        score -= SCORE_WEIGHTS.deleted_binary;
+    }
+    if sig.user_script_host {
+        score -= SCORE_WEIGHTS.user_script_host;
+    }
+    if sig.office_spawned_shell {
+        score -= SCORE_WEIGHTS.office_spawned_shell;
+    }
+    if sig.net_high_or_crit {
+        score -= SCORE_WEIGHTS.net_high_or_crit;
+    }
+    score.clamp(0, 100) as u8
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -174,23 +260,48 @@ pub fn scan() -> ProcScan {
 
         let mut risk: Option<Severity> = None;
         let mut reasons: Vec<String> = Vec::new();
+        let mut sig_flags = ScoreSignals::default();
 
         // 1. Command line rules.
         if !cmd.is_empty() {
             let hits = rules::analyze(&cmd, &allow);
             for h in hits.iter().filter(|h| h.severity >= Severity::Medium) {
                 bump(&mut risk, h.severity);
+                if sig_flags.rule_max.is_none_or(|prev| h.severity > prev) {
+                    sig_flags.rule_max = Some(h.severity);
+                }
                 reasons.push(h.why.to_string());
+            }
+        }
+
+        // 1b. Browser remote-debugging or sideloaded extension cookie-theft flags.
+        if !cmd.is_empty() {
+            let lc_cmd = cmd.to_lowercase();
+            if lc_cmd.contains("--remote-debugging-port") || lc_cmd.contains("--remote-debugging-pipe") {
+                bump(&mut risk, Severity::High);
+                if sig_flags.rule_max.is_none_or(|prev| Severity::High > prev) {
+                    sig_flags.rule_max = Some(Severity::High);
+                }
+                reasons.push("browser started with --remote-debugging flag (can expose cookies and sessions)".into());
+            }
+            if lc_cmd.contains("--load-extension") {
+                bump(&mut risk, Severity::High);
+                if sig_flags.rule_max.is_none_or(|prev| Severity::High > prev) {
+                    sig_flags.rule_max = Some(Severity::High);
+                }
+                reasons.push("browser launched with --load-extension (sideloaded unpacked extension)".into());
             }
         }
 
         // 2. Windows name outside Windows, or a look-alike name.
         if SYSTEM_NAMES.contains(&lname.as_str()) && !path.is_empty() && !system {
             bump(&mut risk, Severity::Critical);
+            sig_flags.masquerading = true;
             reasons.push(format!("uses the Windows name {lname} but runs from outside the Windows folder"));
         }
         if LOOKALIKES.contains(&lname.as_str()) {
             bump(&mut risk, Severity::High);
+            sig_flags.lookalike = true;
             reasons.push(format!("{lname} is a look-alike of a Windows process name"));
         }
 
@@ -202,6 +313,7 @@ pub fn scan() -> ProcScan {
                 Some(s) if s.valid => {}
                 _ => {
                     bump(&mut risk, Severity::High);
+                    sig_flags.unsigned_user_folder = true;
                     reasons.push("unsigned program running from a user-writable folder (Temp, Downloads, AppData…)".into());
                 }
             }
@@ -211,6 +323,7 @@ pub fn scan() -> ProcScan {
         //    is only worth a look; from a user folder it is a dropper pattern.
         if !path.is_empty() && path.contains('\\') && !exists {
             bump(&mut risk, if user_folder && !path.to_lowercase().contains(".old") { Severity::High } else { Severity::Medium });
+            sig_flags.deleted_binary = true;
             reasons.push("its program file no longer exists on disk (deleted after starting)".into());
         }
 
@@ -222,6 +335,7 @@ pub fn scan() -> ProcScan {
                 // Classic Windows script hosts are rare in normal use; node/python/shells are not.
                 let classic = matches!(lname.as_str(), "wscript.exe" | "cscript.exe" | "mshta.exe" | "deno.exe" | "bun.exe");
                 bump(&mut risk, if classic { Severity::Medium } else { Severity::Low });
+                sig_flags.user_script_host = true;
                 reasons.push("script host is running a script from a user-writable folder".into());
             }
         }
@@ -229,13 +343,31 @@ pub fn scan() -> ProcScan {
         // 6. Office / PDF app spawned a shell.
         if SHELLS.contains(&lname.as_str()) && DOC_APPS.contains(&parent_name.as_str()) {
             bump(&mut risk, Severity::High);
+            sig_flags.office_spawned_shell = true;
             reasons.push(format!("shell started by {parent_name} (macro or document exploit pattern)"));
         }
 
         // 7. Network monitor verdicts.
         if let Some((sev, rs)) = net_flags.get(&pid_u) {
             bump(&mut risk, *sev);
+            if *sev >= Severity::High {
+                sig_flags.net_high_or_crit = true;
+            }
             reasons.extend(rs.iter().cloned());
+        }
+
+        // Lazy reputation hashing only for processes reaching a verdict step (2 MB/s capped).
+        let rep = if risk.is_some() || user_folder {
+            let signer_str = sig.map(|s| signer_name(&s.subject)).unwrap_or_default();
+            reputation::record_if_budgeted(&path, Some(&signer_str))
+        } else {
+            reputation::lookup_path(&path)
+        };
+        if let Some(ref info) = rep {
+            if info.is_fresh_24h && sig_flags.unsigned_user_folder {
+                sig_flags.fresh_unsigned_user = true;
+                reasons.push(format!("newly seen binary in user folder ({})", info.first_seen_label));
+            }
         }
 
         out.push(ProcEntry {
@@ -255,6 +387,9 @@ pub fn scan() -> ProcScan {
             connections: conns.get(&pid_u).copied().unwrap_or(0),
             risk,
             reasons,
+            score: compute_score(sig_flags),
+            first_seen: rep.as_ref().map(|r| r.first_seen.clone()),
+            first_seen_label: rep.map(|r| r.first_seen_label),
         });
     }
     out.sort_by(|a, b| b.risk.cmp(&a.risk).then(b.cpu.total_cmp(&a.cpu)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
@@ -347,11 +482,32 @@ pub fn command(all: bool, json: bool) -> anyhow::Result<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::signer_name;
+    use super::*;
 
     #[test]
     fn signer_cn() {
         assert_eq!(signer_name("cn=google llc, o=google llc, l=mountain view, c=us"), "google llc");
         assert_eq!(signer_name(""), "");
+    }
+
+    #[test]
+    fn process_score_table() {
+        assert_eq!(compute_score(ScoreSignals::default()), 100);
+        let masq_net = compute_score(ScoreSignals {
+            masquerading: true,
+            net_high_or_crit: true,
+            ..Default::default()
+        });
+        assert!(masq_net <= 30, "masquerading + network High must score <= 30, got {masq_net}");
+
+        let all_bad = compute_score(ScoreSignals {
+            rule_max: Some(Severity::Critical),
+            masquerading: true,
+            unsigned_user_folder: true,
+            deleted_binary: true,
+            net_high_or_crit: true,
+            ..Default::default()
+        });
+        assert_eq!(all_bad, 0);
     }
 }

@@ -195,7 +195,7 @@ fn edit_user_path(dir: &str, add: bool) -> std::io::Result<bool> {
     let env = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Environment", KEY_READ | KEY_SET_VALUE)?;
     let (current, vtype) = match env.get_raw_value("Path") {
         Ok(v) => {
-            let words: Vec<u16> = v.bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let words: Vec<u16> = v.bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
             let s = String::from_utf16_lossy(&words).trim_end_matches('\0').to_string();
             (s, v.vtype)
         }
@@ -310,6 +310,30 @@ pub fn remove_cli_command() -> Vec<Step> {
         Err(e) => steps.push(Step { name: "User PATH".into(), status: "fail", detail: e.to_string() }),
     }
     steps
+}
+
+/// Register the `clickguard:` URI scheme under HKCU so clickable notification buttons invoke the app.
+pub fn register_protocol_handler(exe_path: &str) -> std::io::Result<()> {
+    let classes = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Classes", KEY_SET_VALUE)?;
+    let (key, _) = classes.create_subkey("clickguard")?;
+    key.set_value("", &"URL:ClickGuard Action")?;
+    key.set_value("URL Protocol", &"")?;
+    let (cmd, _) = key.create_subkey(r"shell\open\command")?;
+    cmd.set_value("", &format!("\"{exe_path}\" --action \"%1\""))?;
+    Ok(())
+}
+
+/// Remove the `clickguard:` protocol handler on uninstall.
+pub fn remove_protocol_handler() -> Step {
+    let classes = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(r"Software\Classes", KEY_SET_VALUE);
+    match classes {
+        Ok(c) => match c.delete_subkey_all("clickguard") {
+            Ok(()) => Step { name: "Notification protocol".into(), status: "ok", detail: "removed clickguard: handler".into() },
+            Err(e) if e.kind() == ErrorKind::NotFound => Step { name: "Notification protocol".into(), status: "ok", detail: "was not registered".into() },
+            Err(e) => Step { name: "Notification protocol".into(), status: "fail", detail: e.to_string() },
+        },
+        Err(e) => Step { name: "Notification protocol".into(), status: "fail", detail: e.to_string() },
+    }
 }
 
 pub fn print_steps(steps: &[Step]) {

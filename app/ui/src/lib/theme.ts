@@ -30,7 +30,14 @@ function readMode(): ThemePref {
   return v === "light" || v === "system" ? v : "dark";
 }
 
+/** Bumped when the default theme changes: older saved picks switch to the new default once. */
+const DEFAULT_KEY = "clickguard.palette.default";
+
 function readTheme(): ThemeId {
+  if (get(DEFAULT_KEY) !== DEFAULT_THEME) {
+    put(DEFAULT_KEY, DEFAULT_THEME);
+    put(THEME_KEY, DEFAULT_THEME);
+  }
   const v = get(THEME_KEY);
   return THEMES.some((t) => t.id === v) ? (v as ThemeId) : DEFAULT_THEME;
 }

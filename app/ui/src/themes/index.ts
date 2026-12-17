@@ -5,6 +5,7 @@
  *               2. import it below and add one entry to THEMES
  * That's all: the switcher in Tools > Appearance and the command palette pick it up.
  */
+import "./exon.css";
 import "./sentra.css";
 import "./cyber.css";
 import "./midnight.css";
@@ -18,6 +19,12 @@ export interface ThemeDef {
 }
 
 export const THEMES = [
+  {
+    id: "exon",
+    label: "Exon",
+    description: "Pitch-charcoal obsidian console with luminous emerald telemetry",
+    swatch: ["#07080a", "#22c55e", "#60a5fa", "#ef4444"],
+  },
   {
     id: "sentra",
     label: "Sentra",
@@ -39,4 +46,4 @@ export const THEMES = [
 ] as const satisfies readonly ThemeDef[];
 
 export type ThemeId = (typeof THEMES)[number]["id"];
-export const DEFAULT_THEME: ThemeId = "sentra";
+export const DEFAULT_THEME: ThemeId = "exon";

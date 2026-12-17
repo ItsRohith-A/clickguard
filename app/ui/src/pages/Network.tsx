@@ -325,6 +325,7 @@ function ConnDrawer({ c, onClose, onBlocked }: { c: Conn | null; onClose: () => 
             ["PID", String(c.pid)],
             ["Remote IP", c.remote_ip],
             ["Signature", c.signed === null ? "not checked" : c.signed ? "valid" : "unsigned"],
+            ...(c.first_seen_label ? [["Program first seen", c.first_seen_label]] : []),
           ].map(([k, v]) => (
             <div key={k} className="rounded-xl border border-border bg-fg/[0.02] px-3 py-2.5">
               <dt className="eyebrow">{k}</dt>

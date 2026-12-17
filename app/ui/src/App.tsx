@@ -1,31 +1,37 @@
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 
 import { ApprovalDialog, CommandPalette, ConfirmDialog, Sidebar, ThemePanel, Toasts, TopBar } from "./components/Shell";
+import { OnboardingWizard } from "./components/OnboardingWizard";
+import { api } from "./lib/ipc";
 import { useApp } from "./lib/store";
 import { Activity } from "./pages/Activity";
 import { Incidents } from "./pages/Incidents";
 import { Network } from "./pages/Network";
 import { Overview } from "./pages/Overview";
+import { Persistence } from "./pages/Persistence";
 import { Processes } from "./pages/Processes";
 import { Protection } from "./pages/Protection";
 import { Scan } from "./pages/Scan";
 import { Secrets } from "./pages/Secrets";
+import { Settings } from "./pages/Settings";
 import { Tools } from "./pages/Tools";
 
 const PAGES = {
-  incidents: Incidents,
   overview: Overview,
+  incidents: Incidents,
   processes: Processes,
   network: Network,
   secrets: Secrets,
+  persistence: Persistence,
   scan: Scan,
   protection: Protection,
   activity: Activity,
   tools: Tools,
+  settings: Settings,
 } as const;
 
 /** Pages that fill the viewport and scroll inside their own tables. */
-const FULL_HEIGHT = new Set(["incidents", "processes", "network", "activity"]);
+const FULL_HEIGHT = new Set(["incidents", "processes", "network", "persistence", "activity"]);
 
 export function App() {
   const page = useApp((s) => s.page);
@@ -55,6 +61,70 @@ export function App() {
     };
   }, [refreshStatus]);
 
+  const handleAction = useCallback(async (raw: string | null) => {
+    if (!raw) return;
+    const act = raw.trim();
+    if (act.startsWith("contain:")) {
+      const id = act.slice("contain:".length).trim();
+      if (!id) return;
+      useApp.getState().setPage("incidents");
+      useApp.getState().selectIncident(id);
+      await useApp.getState().refreshIncidents();
+      const ok = await useApp.getState().confirm({
+        title: `Contain ${id}?`,
+        body: "Triggered from a ClickGuard notification. ClickGuard will stop the offending process, apply firewall blocks and quarantine any user-folder executable.",
+        confirm: "Contain now",
+        danger: true,
+      });
+      if (ok) {
+        try {
+          await api.incidentContain(id);
+          await useApp.getState().refreshIncidents();
+          useApp.getState().toast({ kind: "ok", title: `${id} contained` });
+        } catch (err) {
+          useApp.getState().fail(`Could not contain ${id}`, err);
+        }
+      }
+    } else if (act.startsWith("open:")) {
+      const target = act.slice("open:".length).trim();
+      if (Object.hasOwn(PAGES, target)) {
+        useApp.getState().setPage(target as keyof typeof PAGES);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void api.takePendingAction().then((act) => handleAction(act)).catch(() => {});
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<string>("action-request", (ev) => {
+        void handleAction(ev.payload);
+      }).then((fn) => {
+        unlisten = fn;
+      }),
+    );
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [handleAction]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("wizard") === "1") {
+      useApp.getState().setWizardOpen(true);
+      return;
+    }
+    if (!params.has("page")) {
+      void api
+        .appPrefsGet()
+        .then((p) => {
+          if (!p.onboarded) useApp.getState().setWizardOpen(true);
+        })
+        .catch(() => {});
+    }
+  }, []);
+
   const Page = PAGES[page];
   const full = FULL_HEIGHT.has(page);
 
@@ -72,6 +142,7 @@ export function App() {
       <Toasts />
       <ConfirmDialog />
       <ApprovalDialog />
+      <OnboardingWizard />
       <CommandPalette />
       <ThemePanel />
     </div>

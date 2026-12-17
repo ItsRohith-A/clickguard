@@ -16,6 +16,7 @@ pub static NETWORK: AtomicBool = AtomicBool::new(false);
 pub static AUTOBLOCK: AtomicBool = AtomicBool::new(false);
 pub static TRIPWIRE: AtomicBool = AtomicBool::new(false);
 pub static PERSISTENCE: AtomicBool = AtomicBool::new(false);
+pub static CANARY: AtomicBool = AtomicBool::new(false);
 
 /// Holding this local port = being the one guard on this PC (CLI or app).
 static LOCK: OnceLock<TcpListener> = OnceLock::new();
@@ -38,6 +39,10 @@ fn lock_holder() -> Option<(u32, String)> {
     Some((pid, name))
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Which protection layers are on.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,11 +53,13 @@ pub struct Config {
     pub network: bool,
     pub autoblock: bool,
     pub tripwire: bool,
+    #[serde(default = "default_true")]
+    pub canary: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { clipboard: true, process: true, kill: true, network: true, autoblock: false, tripwire: true }
+        Config { clipboard: true, process: true, kill: true, network: true, autoblock: false, tripwire: true, canary: true }
     }
 }
 
@@ -116,8 +123,10 @@ pub fn start(cfg: Config) -> anyhow::Result<()> {
             std::thread::spawn(tripwire::run);
             std::thread::spawn(tamper_watch);
             std::thread::spawn(persistence_watch);
+            std::thread::spawn(crate::canary::run);
             crate::secrets::broker::start();
             std::thread::spawn(|| {
+                store::cleanup_rotated_logs();
                 let _ = crate::secrets::run::cleanup_stale_mounts();
             });
         }
@@ -133,7 +142,25 @@ pub fn set(c: Config) {
     NETWORK.store(c.network, Relaxed);
     AUTOBLOCK.store(c.autoblock, Relaxed);
     TRIPWIRE.store(c.tripwire, Relaxed);
+    CANARY.store(c.canary, Relaxed);
     PERSISTENCE.store(c.clipboard || c.process || c.network, Relaxed);
+}
+
+/// Disarm every guard layer in this process without touching external processes.
+pub fn stop_local() -> bool {
+    let held = STARTED.get().is_some();
+    if held {
+        set(Config {
+            clipboard: false,
+            process: false,
+            kill: false,
+            network: false,
+            autoblock: false,
+            tripwire: false,
+            canary: false,
+        });
+    }
+    held
 }
 
 pub fn state() -> GuardState {
@@ -146,6 +173,7 @@ pub fn state() -> GuardState {
             network: NETWORK.load(Relaxed),
             autoblock: AUTOBLOCK.load(Relaxed),
             tripwire: TRIPWIRE.load(Relaxed),
+            canary: CANARY.load(Relaxed),
         },
     }
 }

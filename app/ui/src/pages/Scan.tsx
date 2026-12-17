@@ -93,11 +93,10 @@ export function Scan() {
     <div className="flex flex-col gap-5">
       {/* Scanner hero */}
       <section className="glass relative flex items-center gap-8 overflow-hidden p-6">
-        <div className="pointer-events-none absolute inset-y-0 right-0 w-1/2 bg-[radial-gradient(closest-side,var(--glow-1),transparent)]" aria-hidden />
         <RadarDisc active={scanning} />
         <div className="relative min-w-0 flex-1">
           <div className="eyebrow">Deep system scan</div>
-          <h2 className="mt-1.5 text-[24px] leading-tight font-extrabold tracking-tight">
+          <h2 className="mt-1 text-[20px] leading-tight font-bold tracking-tight">
             {scanning
               ? "Scanning your PC…"
               : scan
@@ -111,7 +110,7 @@ export function Scan() {
             PowerShell logs, Deno loaders, temp scripts, proxy, hosts file, certificates, DNS and live connections.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button variant="primary" size="lg" icon={Radar} busy={scanning} onClick={() => void runScan()}>
+            <Button variant="primary" icon={Radar} busy={scanning} onClick={() => void runScan()}>
               {scan ? "Scan again" : "Start scan"}
             </Button>
             {worst ? <SevBadge severity={worst} /> : null}
@@ -201,7 +200,7 @@ export function Scan() {
 
 function RadarDisc({ active }: { active: boolean }) {
   return (
-    <div className="relative grid size-40 shrink-0 place-items-center rounded-full border border-primary/25 bg-[radial-gradient(circle,var(--glow-1),transparent_70%)]">
+    <div className="relative grid size-32 shrink-0 place-items-center rounded-full border border-primary/20 bg-fg/[0.02]">
       {[0.33, 0.66].map((s) => (
         <div key={s} className="absolute rounded-full border border-primary/15" style={{ inset: `${s * 50}%` }} aria-hidden />
       ))}
@@ -216,8 +215,8 @@ function RadarDisc({ active }: { active: boolean }) {
         style={{ background: "conic-gradient(from 0deg, transparent 0deg, transparent 290deg, color-mix(in oklab, var(--primary) 55%, transparent) 360deg)" }}
         aria-hidden
       />
-      <span className="relative grid size-12 place-items-center rounded-full bg-brand shadow-[0_0_30px] shadow-primary/50">
-        <Radar className="size-6 text-primary-foreground" aria-hidden />
+      <span className="relative grid size-11 place-items-center rounded-full border border-primary/40 bg-card text-primary shadow-[0_0_24px_-6px_var(--primary)]">
+        <Radar className="size-5" aria-hidden />
       </span>
     </div>
   );

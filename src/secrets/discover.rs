@@ -147,6 +147,18 @@ pub struct ApprovedCommand {
     pub created: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHistoryFinding {
+    pub repo_root: String,
+    pub commit: String,
+    pub date: String,
+    pub file: String,
+    pub key_name: String,
+    pub pattern_name: String,
+    pub severity: Severity,
+    pub masked: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SecretsConfig {
@@ -156,10 +168,15 @@ pub struct SecretsConfig {
     pub last_scan_at: Option<String>,
     pub last_scan_paths: Vec<String>,
     pub last_scan: Option<CachedSecretScan>,
+    pub git_history: Vec<GitHistoryFinding>,
     pub mounts: Vec<ActiveMount>,
     pub auto_lock_minutes: Option<u64>,
     pub decoys_enabled: Option<bool>,
     pub decoys: Vec<DecoyFile>,
+    #[serde(default)]
+    pub canaries_enabled: Option<bool>,
+    #[serde(default)]
+    pub canaries: Vec<DecoyFile>,
     pub approved_commands: Vec<ApprovedCommand>,
 }
 
@@ -1714,6 +1731,138 @@ pub fn hook_command(action: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Parse `git log -p --no-color` output into masked git-history secret findings.
+pub fn parse_git_log_patch(repo_root: &Path, patch: &str) -> Vec<GitHistoryFinding> {
+    let mut findings = Vec::new();
+    let mut seen: HashSet<(String, String, String, String)> = HashSet::new();
+    let repo_s = repo_root.display().to_string();
+    let mut cur_commit = String::new();
+    let mut cur_date = String::new();
+    let mut cur_file = String::new();
+
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("commit ") {
+            let hash = rest.split_whitespace().next().unwrap_or("");
+            if hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
+                cur_commit = hash.chars().take(12).collect();
+                cur_date.clear();
+                cur_file.clear();
+                continue;
+            }
+        }
+        if let Some(rest) = line.strip_prefix("Date:") {
+            if cur_date.is_empty() {
+                cur_date = rest.trim().to_string();
+                continue;
+            }
+        }
+        if let Some(f) = line.strip_prefix("+++ b/") {
+            cur_file = f.trim().to_string();
+            continue;
+        }
+        if let Some(added) = line.strip_prefix('+') {
+            if line.starts_with("+++") || cur_file.is_empty() {
+                continue;
+            }
+            for hit in scan_text(added) {
+                if hit.severity < Severity::Medium {
+                    continue;
+                }
+                let dedup = (
+                    cur_commit.clone(),
+                    cur_file.clone(),
+                    hit.key_name.clone(),
+                    hit.masked.clone(),
+                );
+                if seen.insert(dedup) {
+                    findings.push(GitHistoryFinding {
+                        repo_root: repo_s.clone(),
+                        commit: cur_commit.clone(),
+                        date: cur_date.clone(),
+                        file: cur_file.clone(),
+                        key_name: hit.key_name,
+                        pattern_name: hit.pattern_name,
+                        severity: hit.severity,
+                        masked: hit.masked,
+                    });
+                }
+            }
+        }
+    }
+    findings
+}
+
+fn collect_git_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, deadline: Instant) {
+    if depth > 4 || Instant::now() >= deadline || out.len() >= 32 {
+        return;
+    }
+    if dir.join(".git").exists() {
+        out.push(dir.to_path_buf());
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if should_skip_dir(dir, name) {
+            continue;
+        }
+        collect_git_repos(&p, depth + 1, out, deadline);
+    }
+}
+
+/// Bounded scan of Git commit history (`git log -p -n 500 --since=2.years`) across discovered repos.
+pub fn scan_git_history(roots_override: Option<Vec<String>>, budget_secs: u64) -> Vec<GitHistoryFinding> {
+    let deadline = Instant::now() + Duration::from_secs(budget_secs.clamp(3, 60));
+    let roots: Vec<PathBuf> = roots_override
+        .unwrap_or_else(get_roots)
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .collect();
+    let mut repos = Vec::new();
+    for r in roots {
+        collect_git_repos(&r, 0, &mut repos, deadline);
+    }
+    let mut all = Vec::new();
+    for repo in repos {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Ok(out) = util::quiet("git")
+            .args([
+                "-C",
+                &repo.display().to_string(),
+                "log",
+                "-p",
+                "--no-color",
+                "-n",
+                "500",
+                "--since=2.years",
+            ])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        all.extend(parse_git_log_patch(&repo, &text));
+    }
+    let mut cfg = load_config();
+    cfg.git_history = all.clone();
+    let _ = save_config(&cfg);
+    all
+}
+
+pub fn cached_git_history() -> Vec<GitHistoryFinding> {
+    load_config().git_history
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1866,5 +2015,30 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&other_dir);
+    }
+
+    #[test]
+    fn parse_git_log_patch_extracts_masked_leaked_key() {
+        let gh = format!("{}{}", "ghp_", "A1b2C3d4E5f6G7h8I9j0".repeat(2));
+        let patch = format!(
+            "commit 0123456789abcdef0123456789abcdef01234567\n\
+             Author: Test <test@example.invalid>\n\
+             Date:   Mon Dec 16 12:00:00 2026 +0000\n\
+             \n\
+                 add env\n\
+             \n\
+             diff --git a/.env b/.env\n\
+             --- /dev/null\n\
+             +++ b/.env\n\
+             @@ -0,0 +1,2 @@\n\
+             +GITHUB_TOKEN={gh}\n\
+             +APP_ENV=prod\n"
+        );
+        let findings = parse_git_log_patch(Path::new(r"D:\Project\demo"), &patch);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].commit, "0123456789ab");
+        assert_eq!(findings[0].file, ".env");
+        assert_eq!(findings[0].key_name, "GITHUB_TOKEN");
+        assert!(!findings[0].masked.contains(&gh));
     }
 }

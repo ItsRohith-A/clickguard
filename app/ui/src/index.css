@@ -70,7 +70,7 @@ body {
   user-select: text;
 }
 
-/* App backdrop: faint engineering grid plus two soft aurora glows. */
+/* App backdrop: clean neutral obsidian under Exon, subtle grid on other themes. */
 .app-backdrop {
   background:
     radial-gradient(1100px 520px at 8% -12%, var(--glow-1), transparent 70%),
@@ -78,6 +78,10 @@ body {
     linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
     linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0 / 32px 32px,
     var(--background);
+}
+
+[data-theme="exon"].dark .app-backdrop {
+  background: var(--background);
 }
 
 /* Glass panel used for every card. */
@@ -109,52 +113,6 @@ body {
   text-transform: uppercase;
 }
 
-/* Threat-level orb: a glossy sphere inside tilted orbit rings. */
-.orb {
-  position: relative;
-  border-radius: 999px;
-  background:
-    radial-gradient(circle at 34% 28%, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0) 22%),
-    radial-gradient(circle at 70% 75%, color-mix(in oklab, var(--orb-tint) 45%, transparent), transparent 55%),
-    radial-gradient(circle at 50% 50%, #1b2422 0%, #050807 70%);
-  box-shadow:
-    inset -10px -14px 30px rgb(0 0 0 / 0.75),
-    inset 6px 8px 18px rgb(255 255 255 / 0.06),
-    0 0 40px color-mix(in oklab, var(--orb-tint) 30%, transparent);
-}
-.orb-glint {
-  position: absolute;
-  width: 9%;
-  height: 9%;
-  border-radius: 999px;
-  background: var(--orb-tint);
-  box-shadow: 0 0 12px 4px var(--orb-tint);
-  animation: glint 2.6s ease-in-out infinite;
-}
-@keyframes glint {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
-}
-.orbit {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  border-radius: 999px;
-  border: 1.5px solid color-mix(in oklab, var(--orb-tint) 55%, transparent);
-  transform: translate(-50%, -50%) rotateX(74deg);
-}
-@keyframes orbit-spin {
-  from { transform: translate(-50%, -50%) rotateX(74deg) rotateZ(0deg); }
-  to { transform: translate(-50%, -50%) rotateX(74deg) rotateZ(360deg); }
-}
-@keyframes orbit-spin-flat {
-  to { transform: rotate(360deg); }
-}
-.orbit-spin {
-  border-style: dashed;
-  animation: orbit-spin 18s linear infinite;
-}
-
 /* Attack-path edge flow while an attacker is active. */
 @keyframes dash-flow {
   to { stroke-dashoffset: -24; }
@@ -164,15 +122,17 @@ body {
   animation: dash-flow 1.2s linear infinite;
 }
 
-/* Small mono eyebrow label. */
+/* Small caption label (sentence case, as on the Dashboard). */
 .eyebrow {
-  font-family: var(--font-mono);
   font-weight: 500;
-  font-size: 10.5px;
+  font-size: 11.5px;
   line-height: 1.4;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--muted-foreground);
+}
+
+/* Raised button surface (primary actions): faint top light over the card colour. */
+.btn-raised {
+  background: var(--card);
 }
 
 .tabular {

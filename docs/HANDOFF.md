@@ -133,7 +133,9 @@ app/ui/                 index.html, tsconfig.json, src/main.tsx App.tsx index.cs
                         src/lib/ ipc.ts types.ts store.ts (zustand) format.ts theme.ts mock.ts (dev-only),
                         src/components/ ui.tsx (kit) Shell.tsx (sidebar, top bar, toasts, confirm, Ctrl+K),
                         src/pages/ Overview Processes Network Secrets Scan Protection Activity Tools
-docs/                   HANDOFF.md, UI-REVAMP-PROMPT.md, UI-FIX-PROMPT.md, UI-FIX-PROMPT-2.md
+docs/                   HANDOFF.md, USER-GUIDE.md, ARCHITECTURE.md, SECURITY.md, DEVELOPMENT.md,
+                        ROADMAP.md (missing features to build), Antigravity prompts (*-PROMPT*.md)
+CHANGELOG.md            per-commit changes; "Unreleased" lists uncommitted work
 ```
 
 **Crates:** anyhow, arboard 3, argon2 0.5, base64 0.22, chacha20poly1305 0.10, chrono, clap 4,
@@ -415,7 +417,7 @@ clickguard run [--project <id>] [--only K1,K2] [--mount <file>] -- <cmd> [args..
   backdrop, glass, animations, the Tailwind token map) stays in `index.css`. Registry:
   `themes/index.ts` (`THEMES`, `DEFAULT_THEME`). `lib/theme.ts` sets `data-theme` + `.dark` on
   `<html>` and stores the choice (`clickguard.palette`, `clickguard.theme`). Picker: Tools >
-  Appearance, and "Theme: …" in Ctrl+K. Shipped: Sentra (default), Cyber, Midnight. Add a theme:
+  Appearance, and "Theme: …" in Ctrl+K. Shipped: Exon (default), Sentra, Cyber, Midnight. Changing `DEFAULT_THEME` moves saved picks to the new default once (`clickguard.palette.default`). Add a theme:
   copy `sentra.css`, rename the id, change values, add one import + one entry in `themes/index.ts`.
   Token list and rules: `app/ui/src/themes/README.md`. Components must use tokens, never raw hex.
   Dev preview: `?theme=<id>&mode=light|dark` (dev builds only).
@@ -498,11 +500,10 @@ clickguard run [--project <id>] [--only K1,K2] [--mount <file>] -- <cmd> [args..
 
 1. Owner's call: commit the uncommitted work (section 3), then push it together with `91eea57`.
 2. Verify the section 9 items as admin.
-3. README: describe the redesigned app (the CLI section is current).
+3. Docs are current as of 2026-12-16 (README, docs/*.md); update USER-GUIDE.md with UI changes.
 4. Release: `pnpm tauri build`, test the installer, consider code signing (SmartScreen).
-5. Ideas not started: an ETW process-start provider instead of polling, signed-binary reputation,
-   UI for the scheduled-task/persistence watcher, and an optional React/Vite migration
-   (`docs/UI-REVAMP-PROMPT.md`).
+5. Missing features, prioritised with size and file locations: **[ROADMAP.md](ROADMAP.md)**.
+   Keep it updated when one is built (and add it to CHANGELOG.md).
 
 ## 12. Run
 

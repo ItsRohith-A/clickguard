@@ -1,19 +1,42 @@
 // Release builds: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clickguard::{clean, defender, firewall, guard, harden, intel, net, rules, scan, secrets, store, tamper, tripwire};
+use clickguard::{browsers, canary, clean, defender, firewall, guard, harden, incidents, intel, net, persistence, procscan, rules, scan, secrets, store, tamper, tripwire, uninstall};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
+use std::time::Duration;
 use zeroize::Zeroizing;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 #[derive(Default)]
 struct AppState {
     last_scan: Mutex<Vec<scan::Finding>>,
     guard_error: Mutex<Option<String>>,
+    pending_action: Mutex<Option<String>>,
+}
+
+const ACTION_PORT: &str = "127.0.0.1:47914";
+
+fn normalize_action_arg(raw: &str) -> String {
+    let t = raw.trim().trim_matches('"').trim();
+    t.strip_prefix("clickguard://")
+        .or_else(|| t.strip_prefix("clickguard:"))
+        .unwrap_or(t)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn parse_cli_action() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.windows(2)
+        .find(|w| w[0] == "--action")
+        .map(|w| normalize_action_arg(&w[1]))
+        .filter(|s| !s.is_empty())
 }
 
 /// Guard toggles are persisted between runs.
@@ -29,9 +52,24 @@ fn load_settings() -> guard::Config {
 }
 
 fn save_settings(s: guard::Config) {
-    if let Ok(j) = serde_json::to_string_pretty(&s) {
+    let mut existing = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|txt| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&txt).ok())
+        .unwrap_or_default();
+    if let Ok(serde_json::Value::Object(cfg_map)) = serde_json::to_value(s) {
+        for (k, v) in cfg_map {
+            existing.insert(k, v);
+        }
+    }
+    if let Ok(j) = serde_json::to_string_pretty(&existing) {
         let _ = std::fs::write(settings_path(), j);
     }
+}
+
+fn user_documents_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join("Documents"))
+        .unwrap_or_else(store::data_dir)
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -50,10 +88,48 @@ fn get_status(state: State<'_, AppState>) -> serde_json::Value {
         "last_blocked": store::last_blocked(),
         "net": net::stats(),
         "dns_live": net::ETW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        "proc_etw": clickguard::procwatch::PROC_ETW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        "canary": canary::status(),
         "intel": intel::status(),
         "vault": secrets::vault::unlock_state(),
         "pending_approvals": secrets::broker::list_pending().len(),
     })
+}
+
+#[tauri::command]
+fn take_pending_action(state: State<'_, AppState>) -> Option<String> {
+    state.pending_action.lock().unwrap().take()
+}
+
+#[tauri::command]
+async fn persistence_list() -> Result<Vec<persistence::PersistenceEntry>, String> {
+    blocking(persistence::scan_and_snapshot).await
+}
+
+#[tauri::command]
+async fn persistence_disable(id: String) -> Result<String, String> {
+    blocking(move || persistence::disable_entry(&id))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn persistence_delete(id: String) -> Result<String, String> {
+    blocking(move || persistence::delete_entry(&id))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn canary_status() -> canary::CanaryStatus {
+    canary::status()
+}
+
+#[tauri::command]
+async fn canary_set(enabled: bool) -> Result<canary::CanaryStatus, String> {
+    blocking(move || canary::set_canaries(enabled))
+        .await?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -225,6 +301,52 @@ async fn incident_set_rotated(id: String, key: String, rotated: bool) -> Result<
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn incident_export(id: String, format: String, dest: Option<String>) -> Result<serde_json::Value, String> {
+    blocking(move || -> anyhow::Result<serde_json::Value> {
+        let content = incidents::export_report(&id, &format)?;
+        let ext = if format.eq_ignore_ascii_case("json") { "json" } else { "md" };
+        let path = match dest.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let safe_id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+                let dir = user_documents_dir().join("ClickGuard reports");
+                std::fs::create_dir_all(&dir)?;
+                dir.join(format!("{safe_id}.{ext}"))
+            }
+        };
+        secrets::vault::atomic_write(&path, content.as_bytes())?;
+        Ok(serde_json::json!({
+            "path": path.display().to_string(),
+            "content": content,
+        }))
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sense_run() -> Result<serde_json::Value, String> {
+    blocking(move || {
+        let t0 = std::time::Instant::now();
+        let procs = procscan::scan();
+        let secrets = secrets::discover::scan(None);
+        let inc = incidents::list();
+        let new_findings = procs.suspicious + secrets.critical + secrets.high;
+        let new_incidents = inc.summary.open;
+        let duration_ms = t0.elapsed().as_millis() as u64;
+        serde_json::json!({
+            "new_findings": new_findings,
+            "new_incidents": new_incidents,
+            "duration_ms": duration_ms,
+            "procs": procs,
+            "secrets": secrets,
+            "incidents": inc,
+        })
+    })
+    .await
+}
+
 // ---------- processes ----------
 
 #[tauri::command]
@@ -294,42 +416,52 @@ fn secrets_ignore(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn secrets_projects() -> Result<Vec<secrets::vault::VaultProjectSummary>, String> {
-    blocking(secrets::vault::list_projects).await
+    blocking(|| {
+        let mut projects = secrets::vault::list_projects();
+        let open_targets = incidents::open_secret_incident_targets();
+        for p in &mut projects {
+            let nl = p.name.to_lowercase();
+            let hit = open_targets.iter().any(|t| t.contains(&nl));
+            p.score = secrets::vault::project_score(p.mode, p.has_recovery, hit);
+        }
+        projects
+    })
+    .await
 }
 
 #[tauri::command]
-async fn secrets_keys(project: String) -> Result<Vec<secrets::vault::MaskedKeyView>, String> {
-    blocking(move || secrets::vault::keys_for_project(&project))
+async fn secrets_keys(project: String, profile: Option<String>) -> Result<Vec<secrets::vault::MaskedKeyView>, String> {
+    blocking(move || secrets::vault::keys_for_project_profile(&project, profile.as_deref()))
         .await?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn secrets_reveal(project: String, key: String) -> Result<String, String> {
-    let val = blocking(move || secrets::vault::reveal_key(&project, &key))
+async fn secrets_reveal(project: String, key: String, profile: Option<String>) -> Result<String, String> {
+    let val = blocking(move || secrets::vault::reveal_key_profile(&project, profile.as_deref(), &key))
         .await?
         .map_err(|e| e.to_string())?;
     Ok(val.to_string())
 }
 
 #[tauri::command]
-async fn secrets_copy(project: String, key: String) -> Result<(), String> {
-    blocking(move || secrets::vault::copy_secret_with_hygiene(&project, &key))
+async fn secrets_copy(project: String, key: String, profile: Option<String>) -> Result<(), String> {
+    blocking(move || secrets::vault::copy_secret_with_hygiene_profile(&project, profile.as_deref(), &key))
         .await?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn secrets_set(project: String, key: String, value: String) -> Result<(), String> {
+async fn secrets_set(project: String, key: String, value: String, profile: Option<String>) -> Result<(), String> {
     let z = Zeroizing::new(value);
-    blocking(move || secrets::vault::set_key(&project, &key, z))
+    blocking(move || secrets::vault::set_key_profile(&project, profile.as_deref(), &key, z))
         .await?
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn secrets_delete(project: String, key: String) -> Result<(), String> {
-    blocking(move || secrets::vault::delete_key(&project, &key))
+async fn secrets_delete(project: String, key: String, profile: Option<String>) -> Result<(), String> {
+    blocking(move || secrets::vault::delete_key_profile(&project, profile.as_deref(), &key))
         .await?
         .map_err(|e| e.to_string())
 }
@@ -337,6 +469,7 @@ async fn secrets_delete(project: String, key: String) -> Result<(), String> {
 #[tauri::command]
 async fn secrets_import(
     path: String,
+    profile: Option<String>,
     strict: bool,
     passphrase: Option<String>,
     resolutions: Option<HashMap<String, secrets::import::ConflictPrefer>>,
@@ -348,8 +481,9 @@ async fn secrets_import(
         secrets::vault::VaultMode::Standard
     };
     blocking(move || {
-        secrets::import::import_env(
+        secrets::import::import_env_profile(
             std::path::Path::new(&path),
+            profile.as_deref(),
             mode,
             zpass,
             None,
@@ -365,11 +499,12 @@ async fn secrets_import(
 #[tauri::command]
 async fn secrets_restore(
     project: String,
+    profile: Option<String>,
     delete_vault: bool,
     passphrase: Option<String>,
 ) -> Result<String, String> {
     let zpass = passphrase.map(Zeroizing::new);
-    blocking(move || secrets::import::restore_project(Some(&project), zpass, delete_vault))
+    blocking(move || secrets::import::restore_project_profile(Some(&project), profile.as_deref(), zpass, delete_vault))
         .await?
         .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
@@ -449,6 +584,174 @@ async fn secrets_hello_enable(project: String) -> Result<(), String> {
 #[tauri::command]
 async fn secrets_unlock_hello(project: String) -> Result<secrets::vault::UnlockState, String> {
     blocking(move || secrets::vault::unlock_with_hello(&project))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_recovery_set(project: String, passphrase: Option<String>) -> Result<String, String> {
+    let zpass = passphrase.map(Zeroizing::new);
+    let phrase = blocking(move || secrets::vault::set_recovery(&project, zpass))
+        .await?
+        .map_err(|e| e.to_string())?;
+    Ok(phrase.to_string())
+}
+
+#[tauri::command]
+async fn secrets_recovery_clear(project: String) -> Result<(), String> {
+    blocking(move || secrets::vault::clear_recovery(&project))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_git_history_cached() -> Vec<secrets::discover::GitHistoryFinding> {
+    secrets::discover::cached_git_history()
+}
+
+#[tauri::command]
+async fn secrets_git_history_scan() -> Result<Vec<secrets::discover::GitHistoryFinding>, String> {
+    blocking(|| secrets::discover::scan_git_history(None, 30)).await
+}
+
+#[tauri::command]
+fn secrets_shell_status() -> secrets::shell::ShellIntegrationStatus {
+    secrets::shell::status()
+}
+
+#[tauri::command]
+async fn secrets_shell_set(install: bool) -> Result<secrets::shell::ShellIntegrationStatus, String> {
+    blocking(move || if install { secrets::shell::install() } else { secrets::shell::remove() })
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn secrets_vscode_snippet(profile: Option<String>) -> String {
+    secrets::shell::vscode_tasks_snippet(profile.as_deref())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let t = url.trim();
+    if !t.starts_with("https://") && !t.starts_with("http://localhost") && !t.starts_with("chrome://") && !t.starts_with("edge://") {
+        return Err("only https or browser settings URLs are allowed".into());
+    }
+    std::process::Command::new("explorer.exe")
+        .arg(t)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn browser_extensions_scan() -> Result<browsers::BrowserScanResult, String> {
+    blocking(browsers::scan_extensions).await
+}
+
+#[tauri::command]
+fn browser_extensions_open(browser: String) -> Result<(), String> {
+    browsers::open_extensions_page(&browser).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn app_prefs_get() -> serde_json::Value {
+    let map = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|txt| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&txt).ok())
+        .unwrap_or_default();
+    let onboarded = map.get("onboarded").and_then(|v| v.as_bool()).unwrap_or(false);
+    serde_json::json!({ "onboarded": onboarded })
+}
+
+#[tauri::command]
+fn app_prefs_set(onboarded: bool) -> Result<(), String> {
+    let mut existing = std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|txt| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&txt).ok())
+        .unwrap_or_default();
+    existing.insert("onboarded".into(), serde_json::Value::Bool(onboarded));
+    if let Ok(j) = serde_json::to_string_pretty(&existing) {
+        std::fs::write(settings_path(), j).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_cli_now() -> Result<Vec<harden::Step>, String> {
+    blocking(harden::install_cli_command)
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_export_backup(dest: Option<String>, project: Option<String>) -> Result<serde_json::Value, String> {
+    blocking(move || -> anyhow::Result<serde_json::Value> {
+        let path = match dest.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()) {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let dir = user_documents_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                dir.join(secrets::vault::default_backup_filename())
+            }
+        };
+        let projects = secrets::vault::export_backup(&path, project.as_deref())?;
+        Ok(serde_json::json!({
+            "path": path.display().to_string(),
+            "projects": projects,
+        }))
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_inspect_backup(src: String) -> Result<Vec<secrets::vault::BackupProjectInfo>, String> {
+    blocking(move || secrets::vault::inspect_backup(std::path::Path::new(&src)))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn secrets_import_backup(
+    src: String,
+    phrases: HashMap<String, String>,
+    strict_passphrases: HashMap<String, String>,
+    replace: bool,
+) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let zphrases: HashMap<String, Zeroizing<String>> = phrases.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
+        let zpasses: HashMap<String, Zeroizing<String>> = strict_passphrases.into_iter().map(|(k, v)| (k, Zeroizing::new(v))).collect();
+        secrets::vault::import_backup(std::path::Path::new(&src), &zphrases, &zpasses, replace)
+    })
+    .await?
+    .map_err(|e| e.to_string())
+}
+
+// ---------- logs & uninstall ----------
+
+#[tauri::command]
+fn log_settings_get() -> store::LogSettingsView {
+    store::log_settings_get()
+}
+
+#[tauri::command]
+async fn log_settings_set(retention_days: u64) -> Result<store::LogSettingsView, String> {
+    blocking(move || store::log_settings_set(retention_days))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn uninstall_plan(restore_env: bool, keep_data: bool) -> Result<uninstall::UninstallPlan, String> {
+    blocking(move || uninstall::plan(&uninstall::UninstallOpts { keep_data, restore_env, yes: true }))
+        .await?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn uninstall_cleanup(restore_env: bool, keep_data: bool) -> Result<Vec<uninstall::UninstallStep>, String> {
+    blocking(move || uninstall::run(&uninstall::UninstallOpts { keep_data, restore_env, yes: true }))
         .await?
         .map_err(|e| e.to_string())
 }
@@ -538,6 +841,29 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    // Invoked silently by the NSIS uninstaller hook before files are removed.
+    if std::env::args().any(|a| a == "--uninstall-cleanup") {
+        let _ = uninstall::run(&uninstall::UninstallOpts {
+            keep_data: true,
+            restore_env: false,
+            yes: true,
+        });
+        return;
+    }
+
+    // Invoked from a toast notification button (`clickguard:contain:<id>` / `clickguard:open:...`).
+    // Forward to an already-running GUI instance if one is listening; otherwise keep it for startup.
+    let startup_action = parse_cli_action();
+    if let Some(ref act) = startup_action {
+        if let Ok(addr) = ACTION_PORT.parse() {
+            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
+                let _ = writeln!(stream, "{act}");
+                let _ = stream.flush();
+                return;
+            }
+        }
+    }
+
     // Elevated relaunch of a debug (console) build: drop the console window it was given,
     // so closing that window can no longer kill the app. Release builds have no console.
     #[cfg(debug_assertions)]
@@ -547,11 +873,22 @@ fn main() {
         }
     }
 
+    let initial_state = AppState {
+        pending_action: Mutex::new(startup_action),
+        ..Default::default()
+    };
+
     tauri::Builder::default()
-        .manage(AppState::default())
+        .manage(initial_state)
         .invoke_handler(tauri::generate_handler![
             get_status,
             set_guard,
+            take_pending_action,
+            persistence_list,
+            persistence_disable,
+            persistence_delete,
+            canary_status,
+            canary_set,
             defender_status,
             defender_scan,
             defender_offline,
@@ -560,6 +897,8 @@ fn main() {
             incident_contain,
             incident_set_status,
             incident_set_rotated,
+            incident_export,
+            sense_run,
             process_scan,
             process_kill,
             process_quarantine,
@@ -611,6 +950,26 @@ fn main() {
             secrets_hello_available,
             secrets_hello_enable,
             secrets_unlock_hello,
+            secrets_recovery_set,
+            secrets_recovery_clear,
+            secrets_export_backup,
+            secrets_inspect_backup,
+            secrets_import_backup,
+            secrets_git_history_cached,
+            secrets_git_history_scan,
+            secrets_shell_status,
+            secrets_shell_set,
+            secrets_vscode_snippet,
+            open_external_url,
+            browser_extensions_scan,
+            browser_extensions_open,
+            app_prefs_get,
+            app_prefs_set,
+            install_cli_now,
+            log_settings_get,
+            log_settings_set,
+            uninstall_plan,
+            uninstall_cleanup,
         ])
         .setup(|app| {
             secrets::vault::start_auto_lock_ticker();
@@ -619,8 +978,31 @@ fn main() {
             // Keep the `clickguard` command reachable from every terminal (refreshes the link
             // after CLI updates). No-op until the CLI has been installed once.
             std::thread::spawn(|| {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = harden::register_protocol_handler(&exe.display().to_string());
+                }
                 if clickguard::harden::installed_cli_path().is_file() {
                     let _ = clickguard::harden::install_cli_command();
+                }
+            });
+            let handle_for_actions = app.handle().clone();
+            std::thread::spawn(move || {
+                if let Ok(listener) = TcpListener::bind(ACTION_PORT) {
+                    for conn in listener.incoming().flatten() {
+                        // One idle or endless client must not block later toast actions:
+                        // short timeout, and at most one 256-byte line.
+                        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut line = String::new();
+                        let mut reader = BufReader::new(std::io::Read::take(conn, 256));
+                        if reader.read_line(&mut line).is_ok() {
+                            let act = normalize_action_arg(&line);
+                            if !act.is_empty() {
+                                *handle_for_actions.state::<AppState>().pending_action.lock().unwrap() = Some(act.clone());
+                                let _ = handle_for_actions.emit("action-request", act);
+                                show_main(&handle_for_actions);
+                            }
+                        }
+                    }
                 }
             });
             // Start the real-time guard with the saved toggles.

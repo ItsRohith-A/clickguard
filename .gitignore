@@ -5,3 +5,5 @@
 /node_modules
 docs/HANDOFF.local.md
 /app/dist
+/test-results
+/playwright-report

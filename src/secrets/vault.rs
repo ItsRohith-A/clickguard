@@ -12,7 +12,7 @@ use chacha20poly1305::{
 use chrono::Local;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write;
@@ -51,34 +51,125 @@ pub struct VaultFile {
     pub name: String,
     pub root: String,
     pub mode: VaultMode,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub wrapped_dpapi: String,
     pub wrapped_pass: Option<WrappedPass>,
     #[serde(default)]
     pub wrapped_hello: Option<String>,
+    #[serde(default)]
+    pub wrapped_recovery: Option<WrappedPass>,
     pub nonce: String,
     pub ct: String,
     #[serde(default)]
     pub key_count: usize,
     #[serde(default)]
     pub key_names: Vec<String>,
+    #[serde(default = "default_profiles_vec")]
+    pub profiles: Vec<String>,
     pub created: String,
     pub updated: String,
     #[serde(default)]
     pub last_used: Option<String>,
 }
 
+fn default_profiles_vec() -> Vec<String> {
+    vec!["default".into()]
+}
+
 #[derive(Clone, Serialize, Deserialize)]
-pub struct VaultPayload {
+pub struct VaultProfile {
     pub entries: Vec<DotenvEntry>,
     pub layout: DotenvLayout,
     pub source_name: String,
 }
 
+impl fmt::Debug for VaultProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultProfile")
+            .field("source_name", &self.source_name)
+            .field("keys", &self.entries.iter().map(|e| &e.key).collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct VaultPayloadV1 {
+    pub entries: Vec<DotenvEntry>,
+    pub layout: DotenvLayout,
+    pub source_name: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct VaultPayload {
+    pub v: u32,
+    pub profiles: BTreeMap<String, VaultProfile>,
+}
+
+impl VaultPayload {
+    pub fn normalize_profile(name: Option<&str>) -> String {
+        let t = name.unwrap_or("default").trim().to_lowercase();
+        if t.is_empty() { "default".into() } else { t }
+    }
+
+    pub fn single(entries: Vec<DotenvEntry>, layout: DotenvLayout, source_name: String) -> Self {
+        let mut profiles = BTreeMap::new();
+        profiles.insert("default".into(), VaultProfile { entries, layout, source_name });
+        Self { v: 2, profiles }
+    }
+
+    pub fn profile_names(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.profiles.keys().cloned().collect();
+        out.sort_by(|a, b| match (a == "default", b == "default") {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.cmp(b),
+        });
+        out
+    }
+
+    pub fn profile(&self, name: Option<&str>) -> anyhow::Result<&VaultProfile> {
+        let key = Self::normalize_profile(name);
+        self.profiles
+            .get(&key)
+            .ok_or_else(|| anyhow::anyhow!("profile '{key}' not found in this vault"))
+    }
+
+    pub fn profile_mut(&mut self, name: Option<&str>, source_fallback: &str) -> &mut VaultProfile {
+        let key = Self::normalize_profile(name);
+        self.profiles.entry(key).or_insert_with(|| VaultProfile {
+            entries: Vec::new(),
+            layout: DotenvLayout { bom: false, default_eol: "\n".into(), items: Vec::new() },
+            source_name: source_fallback.to_string(),
+        })
+    }
+
+    pub fn default_entries(&self) -> &[DotenvEntry] {
+        self.profiles
+            .get("default")
+            .or_else(|| self.profiles.values().next())
+            .map(|p| p.entries.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn total_key_count(&self) -> usize {
+        self.all_key_names().len()
+    }
+
+    pub fn all_key_names(&self) -> Vec<String> {
+        let set: BTreeSet<String> = self
+            .profiles
+            .values()
+            .flat_map(|p| p.entries.iter().map(|e| e.key.clone()))
+            .collect();
+        set.into_iter().collect()
+    }
+}
+
 impl fmt::Debug for VaultPayload {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VaultPayload")
-            .field("source_name", &self.source_name)
-            .field("keys", &self.entries.iter().map(|e| &e.key).collect::<Vec<_>>())
+            .field("v", &self.v)
+            .field("profiles", &self.profiles)
             .finish()
     }
 }
@@ -91,12 +182,32 @@ pub struct VaultProjectSummary {
     pub mode: VaultMode,
     pub key_count: usize,
     pub key_names: Vec<String>,
+    pub profiles: Vec<String>,
     pub created: String,
     pub updated: String,
     pub last_used: Option<String>,
     pub unlocked: bool,
     pub remaining_secs: Option<u64>,
     pub hello_enabled: bool,
+    pub has_recovery: bool,
+    pub score: u8,
+}
+
+/// Score a vault project from real state (0-100, 100 = strongest).
+/// Strict = 100, Standard = 85; -15 without recovery key; -20 if a secret-read incident for it is open.
+pub fn project_score(mode: VaultMode, has_recovery: bool, secret_read_incident_open: bool) -> u8 {
+    let base: i32 = match mode {
+        VaultMode::Strict => 100,
+        VaultMode::Standard => 85,
+    };
+    let mut s = base;
+    if !has_recovery {
+        s -= 15;
+    }
+    if secret_read_incident_open {
+        s -= 20;
+    }
+    s.clamp(0, 100) as u8
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +323,35 @@ pub fn vault_path(project_id: &str) -> anyhow::Result<PathBuf> {
 
 fn aad(project_id: &str) -> Vec<u8> {
     format!("clickguard-vault-v1:{project_id}").into_bytes()
+}
+
+fn recovery_aad(project_id: &str) -> Vec<u8> {
+    format!("clickguard-vault-recovery-v1:{project_id}").into_bytes()
+}
+
+const RECOVERY_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
+
+/// Generate a 20-character un-ambiguous Base32 recovery code formatted as XXXX-XXXX-XXXX-XXXX-XXXX.
+fn generate_recovery_phrase() -> Zeroizing<String> {
+    let rnd = random_bytes::<20>();
+    let mut raw = Zeroizing::new(String::with_capacity(24));
+    for (i, b) in rnd.iter().enumerate() {
+        if i > 0 && i % 4 == 0 {
+            raw.push('-');
+        }
+        let idx = (*b as usize) % RECOVERY_ALPHABET.len();
+        raw.push(RECOVERY_ALPHABET[idx] as char);
+    }
+    raw
+}
+
+fn normalize_recovery_phrase(phrase: &str) -> Zeroizing<String> {
+    let cleaned: String = phrase
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .flat_map(|c| c.to_uppercase())
+        .collect();
+    Zeroizing::new(cleaned)
 }
 
 fn random_bytes<const N: usize>() -> Zeroizing<[u8; N]> {
@@ -412,6 +552,7 @@ fn wrap_data_key(
 }
 
 pub fn unwrap_data_key(vf: &VaultFile, passphrase: Option<&str>) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    anyhow::ensure!(!vf.wrapped_dpapi.is_empty(), "missing DPAPI wrapped key — restore from recovery phrase");
     let dpapi_bytes = B64.decode(&vf.wrapped_dpapi)?;
     let unwrapped = dpapi_unprotect(&dpapi_bytes)?;
     anyhow::ensure!(unwrapped.len() == 32, "corrupt wrapped data key");
@@ -466,8 +607,14 @@ pub fn save_vault_file(vf: &VaultFile) -> anyhow::Result<()> {
 pub fn decrypt_with_key(vf: &VaultFile, data_key: &[u8; 32]) -> anyhow::Result<VaultPayload> {
     let pt = aead_decrypt(data_key, &vf.nonce, &vf.ct, &aad(&vf.project_id))?;
     let s = Zeroizing::new(String::from_utf8(pt.to_vec())?);
-    let payload: VaultPayload = serde_json::from_str(&s)?;
-    Ok(payload)
+    if let Ok(mut v2) = serde_json::from_str::<VaultPayload>(&s) {
+        if v2.v >= 2 && !v2.profiles.is_empty() {
+            v2.v = 2;
+            return Ok(v2);
+        }
+    }
+    let v1: VaultPayloadV1 = serde_json::from_str(&s)?;
+    Ok(VaultPayload::single(v1.entries, v1.layout, v1.source_name))
 }
 
 pub fn encrypt_and_save(
@@ -479,8 +626,9 @@ pub fn encrypt_and_save(
     let (nonce, ct) = aead_encrypt(data_key, &pt_json, &aad(&vf.project_id))?;
     vf.nonce = nonce;
     vf.ct = ct;
-    vf.key_count = payload.entries.len();
-    vf.key_names = payload.entries.iter().map(|e| e.key.clone()).collect();
+    vf.key_count = payload.total_key_count();
+    vf.key_names = payload.all_key_names();
+    vf.profiles = payload.profile_names();
     vf.updated = Local::now().to_rfc3339();
     save_vault_file(&vf)?;
     Ok(vf)
@@ -509,10 +657,12 @@ pub fn create_vault(
         wrapped_dpapi,
         wrapped_pass,
         wrapped_hello: None,
+        wrapped_recovery: None,
         nonce,
         ct,
-        key_count: payload.entries.len(),
-        key_names: payload.entries.iter().map(|e| e.key.clone()).collect(),
+        key_count: payload.total_key_count(),
+        key_names: payload.all_key_names(),
+        profiles: payload.profile_names(),
         created: now.clone(),
         updated: now,
         last_used: None,
@@ -555,19 +705,24 @@ pub fn list_projects() -> Vec<VaultProjectSummary> {
                     Some((mins * 60).saturating_sub(e.last_used.elapsed().as_secs()))
                 }
             });
+            let has_recovery = vf.wrapped_recovery.is_some();
+            let mode = vf.mode;
             VaultProjectSummary {
                 project_id: vf.project_id,
                 name: vf.name,
                 root: vf.root,
-                mode: vf.mode,
+                mode,
                 key_count: vf.key_count,
                 key_names: vf.key_names,
+                profiles: if vf.profiles.is_empty() { default_profiles_vec() } else { vf.profiles },
                 created: vf.created,
                 updated: vf.updated,
                 last_used: vf.last_used,
                 unlocked,
                 remaining_secs,
                 hello_enabled: vf.wrapped_hello.is_some(),
+                has_recovery,
+                score: project_score(mode, has_recovery, false),
             }
         })
         .collect()
@@ -603,11 +758,12 @@ pub fn get_cached_key(project_id: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
     Ok(entry.key.clone())
 }
 
-pub fn keys_for_project(project_id: &str) -> anyhow::Result<Vec<MaskedKeyView>> {
+pub fn keys_for_project_profile(project_id: &str, profile: Option<&str>) -> anyhow::Result<Vec<MaskedKeyView>> {
     let vf = load_vault_file(project_id)?;
     let key = get_cached_key(project_id)?;
     let payload = decrypt_with_key(&vf, &key)?;
-    Ok(payload
+    let prof = payload.profile(profile)?;
+    Ok(prof
         .entries
         .iter()
         .map(|e| MaskedKeyView {
@@ -618,12 +774,17 @@ pub fn keys_for_project(project_id: &str) -> anyhow::Result<Vec<MaskedKeyView>> 
         .collect())
 }
 
+pub fn keys_for_project(project_id: &str) -> anyhow::Result<Vec<MaskedKeyView>> {
+    keys_for_project_profile(project_id, None)
+}
+
 /// Reveal ONE key's plaintext value while unlocked, logging the key name only.
-pub fn reveal_key(project_id: &str, key_name: &str) -> anyhow::Result<Zeroizing<String>> {
+pub fn reveal_key_profile(project_id: &str, profile: Option<&str>, key_name: &str) -> anyhow::Result<Zeroizing<String>> {
     let vf = load_vault_file(project_id)?;
     let data_key = get_cached_key(project_id)?;
     let payload = decrypt_with_key(&vf, &data_key)?;
-    let entry = payload
+    let prof = payload.profile(profile)?;
+    let entry = prof
         .entries
         .iter()
         .find(|e| e.key == key_name)
@@ -644,7 +805,16 @@ pub fn reveal_key(project_id: &str, key_name: &str) -> anyhow::Result<Zeroizing<
     Ok(entry.value.clone())
 }
 
-pub fn set_key(project_id: &str, key_name: &str, value: Zeroizing<String>) -> anyhow::Result<()> {
+pub fn reveal_key(project_id: &str, key_name: &str) -> anyhow::Result<Zeroizing<String>> {
+    reveal_key_profile(project_id, None, key_name)
+}
+
+pub fn set_key_profile(
+    project_id: &str,
+    profile: Option<&str>,
+    key_name: &str,
+    value: Zeroizing<String>,
+) -> anyhow::Result<()> {
     let key_trimmed = key_name.trim();
     anyhow::ensure!(
         !key_trimmed.is_empty() && !key_trimmed.contains('=') && !key_trimmed.contains('\n'),
@@ -653,10 +823,13 @@ pub fn set_key(project_id: &str, key_name: &str, value: Zeroizing<String>) -> an
     let vf = load_vault_file(project_id)?;
     let data_key = get_cached_key(project_id)?;
     let mut payload = decrypt_with_key(&vf, &data_key)?;
-    let mut doc = DotenvDoc::from_parts(payload.entries, payload.layout);
+    let p_name = VaultPayload::normalize_profile(profile);
+    let src_fallback = if p_name == "default" { ".env".into() } else { format!(".env.{p_name}") };
+    let prof = payload.profile_mut(Some(&p_name), &src_fallback);
+    let mut doc = DotenvDoc::from_parts(std::mem::take(&mut prof.entries), prof.layout.clone());
     doc.set(key_trimmed, value.to_string());
-    payload.entries = doc.entries;
-    payload.layout = doc.layout;
+    prof.entries = doc.entries;
+    prof.layout = doc.layout;
     encrypt_and_save(vf, &data_key, &payload)?;
 
     store::log_event_meta(
@@ -674,14 +847,23 @@ pub fn set_key(project_id: &str, key_name: &str, value: Zeroizing<String>) -> an
     Ok(())
 }
 
-pub fn delete_key(project_id: &str, key_name: &str) -> anyhow::Result<()> {
+pub fn set_key(project_id: &str, key_name: &str, value: Zeroizing<String>) -> anyhow::Result<()> {
+    set_key_profile(project_id, None, key_name, value)
+}
+
+pub fn delete_key_profile(project_id: &str, profile: Option<&str>, key_name: &str) -> anyhow::Result<()> {
     let vf = load_vault_file(project_id)?;
     let data_key = get_cached_key(project_id)?;
     let mut payload = decrypt_with_key(&vf, &data_key)?;
-    let mut doc = DotenvDoc::from_parts(payload.entries, payload.layout);
+    let p_name = VaultPayload::normalize_profile(profile);
+    let prof = payload
+        .profiles
+        .get_mut(&p_name)
+        .ok_or_else(|| anyhow::anyhow!("profile '{p_name}' not found"))?;
+    let mut doc = DotenvDoc::from_parts(std::mem::take(&mut prof.entries), prof.layout.clone());
     anyhow::ensure!(doc.delete(key_name), "key '{key_name}' not found");
-    payload.entries = doc.entries;
-    payload.layout = doc.layout;
+    prof.entries = doc.entries;
+    prof.layout = doc.layout;
     encrypt_and_save(vf, &data_key, &payload)?;
 
     store::log_event_meta(
@@ -697,6 +879,10 @@ pub fn delete_key(project_id: &str, key_name: &str) -> anyhow::Result<()> {
         },
     );
     Ok(())
+}
+
+pub fn delete_key(project_id: &str, key_name: &str) -> anyhow::Result<()> {
+    delete_key_profile(project_id, None, key_name)
 }
 
 pub fn touch_last_used(vf: &mut VaultFile) {
@@ -825,7 +1011,15 @@ pub fn unlock_with_hello(project_id: &str) -> anyhow::Result<UnlockState> {
 /// Copy one secret to the Windows clipboard with clipboard-history & monitor exclusion flags,
 /// mark it so ClickGuard's clipboard guard ignores it, and clear it after 30 s if unchanged.
 pub fn copy_secret_with_hygiene(project_id: &str, key_name: &str) -> anyhow::Result<()> {
-    let val = reveal_key(project_id, key_name)?;
+    copy_secret_with_hygiene_profile(project_id, None, key_name)
+}
+
+pub fn copy_secret_with_hygiene_profile(
+    project_id: &str,
+    profile: Option<&str>,
+    key_name: &str,
+) -> anyhow::Result<()> {
+    let val = reveal_key_profile(project_id, profile, key_name)?;
     let hash = store::text_hash(val.as_str());
     crate::clipboard::mark_vault_copy(hash);
     set_clipboard_secret(val.as_str())?;
@@ -1002,6 +1196,245 @@ pub fn start_session_lock_watcher() {
     });
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultBackupBundle {
+    pub v: u32,
+    pub exported_at: String,
+    pub projects: Vec<VaultFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupProjectInfo {
+    pub project_id: String,
+    pub name: String,
+    pub root: String,
+    pub mode: VaultMode,
+    pub key_count: usize,
+    pub exists_locally: bool,
+}
+
+/// Generate a fresh ClickGuard recovery phrase, wrap the project's data key under it
+/// (XChaCha20-Poly1305 + Argon2id), save the header, and return the phrase once.
+pub fn set_recovery(
+    project_id: &str,
+    passphrase_if_strict: Option<Zeroizing<String>>,
+) -> anyhow::Result<Zeroizing<String>> {
+    let mut vf = load_vault_file(project_id)?;
+    let data_key = match get_cached_key(project_id) {
+        Ok(k) => k,
+        Err(_) => unwrap_data_key(&vf, passphrase_if_strict.as_deref().map(|s| s.as_str()))?,
+    };
+    let phrase = generate_recovery_phrase();
+    let norm = normalize_recovery_phrase(phrase.as_str());
+    let salt = random_bytes::<16>();
+    let rec_key = derive_pass_key(norm.as_str(), &*salt)?;
+    let (nonce, ct) = aead_encrypt(&rec_key, &*data_key, &recovery_aad(&vf.project_id))?;
+
+    vf.wrapped_recovery = Some(WrappedPass {
+        salt: B64.encode(*salt),
+        nonce,
+        ct,
+    });
+    vf.updated = Local::now().to_rfc3339();
+    save_vault_file(&vf)?;
+
+    store::log_event_meta(
+        "secrets",
+        Severity::Low,
+        &format!("Configured recovery key for {}", vf.name),
+        &format!("project: {}", vf.project_id),
+        EventMeta {
+            kind: Some("secret-recovery-set".into()),
+            target: Some(vf.name),
+            ..Default::default()
+        },
+    );
+    Ok(phrase)
+}
+
+pub fn clear_recovery(project_id: &str) -> anyhow::Result<()> {
+    let mut vf = load_vault_file(project_id)?;
+    vf.wrapped_recovery = None;
+    vf.updated = Local::now().to_rfc3339();
+    save_vault_file(&vf)?;
+
+    store::log_event_meta(
+        "secrets",
+        Severity::Medium,
+        &format!("Removed recovery key from {}", vf.name),
+        &format!("project: {}", vf.project_id),
+        EventMeta {
+            kind: Some("secret-recovery-clear".into()),
+            target: Some(vf.name),
+            ..Default::default()
+        },
+    );
+    Ok(())
+}
+
+/// Unwrap the 32-byte data key using only the recovery phrase (no Windows DPAPI needed).
+pub fn unwrap_with_recovery(vf: &VaultFile, phrase: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    let wr = vf
+        .wrapped_recovery
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("vault '{}' does not have a recovery key", vf.name))?;
+    let norm = normalize_recovery_phrase(phrase);
+    anyhow::ensure!(!norm.is_empty(), "recovery phrase cannot be empty");
+    let salt = B64.decode(&wr.salt)?;
+    let rec_key = derive_pass_key(norm.as_str(), &salt)?;
+    let pt = aead_decrypt(&rec_key, &wr.nonce, &wr.ct, &recovery_aad(&vf.project_id))
+        .map_err(|_| anyhow::anyhow!("wrong recovery phrase for '{}'", vf.name))?;
+    anyhow::ensure!(pt.len() == 32, "corrupt recovery payload");
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&pt);
+    Ok(out)
+}
+
+pub fn default_backup_filename() -> String {
+    format!("clickguard-vault-backup-{}.json", Local::now().format("%Y%m%d-%H%M%S"))
+}
+
+/// Export vault projects that have recovery keys into a JSON backup with `wrapped_dpapi` removed.
+pub fn export_backup(dest: &Path, project_filter: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let mut list = list_vault_files();
+    if let Some(f) = project_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        list.retain(|v| v.project_id == f || v.name.eq_ignore_ascii_case(f));
+        anyhow::ensure!(!list.is_empty(), "vault project '{f}' not found");
+    } else {
+        anyhow::ensure!(!list.is_empty(), "no vault projects found to export");
+    }
+
+    let missing: Vec<String> = list
+        .iter()
+        .filter(|v| v.wrapped_recovery.is_none())
+        .map(|v| v.name.clone())
+        .collect();
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "cannot export project(s) without a recovery key: {} — set a recovery key first",
+            missing.join(", ")
+        );
+    }
+
+    let mut names = Vec::with_capacity(list.len());
+    for vf in &mut list {
+        names.push(vf.name.clone());
+        vf.wrapped_dpapi.clear();
+        vf.wrapped_hello = None;
+    }
+
+    let bundle = VaultBackupBundle {
+        v: 1,
+        exported_at: Local::now().to_rfc3339(),
+        projects: list,
+    };
+    let json = serde_json::to_vec_pretty(&bundle)?;
+    atomic_write(dest, &json)?;
+
+    store::log_event_meta(
+        "secrets",
+        Severity::Low,
+        &format!("Exported {} vault backup(s)", names.len()),
+        &dest.display().to_string(),
+        EventMeta {
+            kind: Some("secret-backup-export".into()),
+            path: Some(dest.display().to_string()),
+            keys: names.clone(),
+            ..Default::default()
+        },
+    );
+    Ok(names)
+}
+
+/// Inspect a backup bundle without decrypting it.
+pub fn inspect_backup(src: &Path) -> anyhow::Result<Vec<BackupProjectInfo>> {
+    let bytes = fs::read(src)?;
+    let bundle: VaultBackupBundle = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(bundle.v == 1, "unsupported backup bundle version {}", bundle.v);
+    Ok(bundle
+        .projects
+        .into_iter()
+        .map(|v| {
+            let exists_locally = vault_path(&v.project_id).map(|p| p.is_file()).unwrap_or(false);
+            BackupProjectInfo {
+                project_id: v.project_id,
+                name: v.name,
+                root: v.root,
+                mode: v.mode,
+                key_count: v.key_count,
+                exists_locally,
+            }
+        })
+        .collect())
+}
+
+/// Import vaults from a backup bundle: unwrap with each project's recovery phrase,
+/// verify the encrypted payload, re-wrap for this Windows user DPAPI (and passphrase if Strict),
+/// and save locally. Never overwrites existing projects unless `replace` is true.
+pub fn import_backup(
+    src: &Path,
+    phrases: &HashMap<String, Zeroizing<String>>,
+    strict_passphrases: &HashMap<String, Zeroizing<String>>,
+    replace: bool,
+) -> anyhow::Result<Vec<String>> {
+    let bytes = fs::read(src)?;
+    let bundle: VaultBackupBundle = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(bundle.v == 1, "unsupported backup bundle version {}", bundle.v);
+    anyhow::ensure!(!bundle.projects.is_empty(), "backup file contains no projects");
+
+    let mut prepared: Vec<VaultFile> = Vec::with_capacity(bundle.projects.len());
+    for mut vf in bundle.projects {
+        anyhow::ensure!(vf.v == 1, "unsupported vault version {} in backup", vf.v);
+        let dest_path = vault_path(&vf.project_id)?;
+        if dest_path.is_file() && !replace {
+            anyhow::bail!(
+                "vault '{}' ({}) already exists locally — pass --replace (or confirm overwrite) to replace it",
+                vf.name,
+                vf.project_id
+            );
+        }
+
+        let phrase = phrases
+            .get(&vf.project_id)
+            .or_else(|| phrases.get(&vf.name))
+            .ok_or_else(|| anyhow::anyhow!("missing recovery phrase for '{}'", vf.name))?;
+        let data_key = unwrap_with_recovery(&vf, phrase.as_str())?;
+        // Verify payload authenticates cleanly under the recovered key.
+        let _ = decrypt_with_key(&vf, &data_key)?;
+
+        let strict_pass = strict_passphrases
+            .get(&vf.project_id)
+            .or_else(|| strict_passphrases.get(&vf.name))
+            .map(|s| s.as_str());
+        let (wrapped_dpapi, wrapped_pass) = wrap_data_key(&vf.project_id, &data_key, vf.mode, strict_pass)?;
+        vf.wrapped_dpapi = wrapped_dpapi;
+        vf.wrapped_pass = wrapped_pass;
+        vf.wrapped_hello = None;
+        vf.updated = Local::now().to_rfc3339();
+        prepared.push(vf);
+    }
+
+    let mut imported = Vec::with_capacity(prepared.len());
+    for vf in prepared {
+        imported.push(vf.name.clone());
+        save_vault_file(&vf)?;
+    }
+
+    store::log_event_meta(
+        "secrets",
+        Severity::Low,
+        &format!("Imported {} vault backup(s)", imported.len()),
+        &src.display().to_string(),
+        EventMeta {
+            kind: Some("secret-backup-import".into()),
+            path: Some(src.display().to_string()),
+            keys: imported.clone(),
+            ..Default::default()
+        },
+    );
+    Ok(imported)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,11 +1488,7 @@ mod tests {
     #[test]
     fn vault_round_trip_standard_and_strict() {
         let doc = DotenvDoc::parse("DEMO_KEY=super_secret_demo_val_12345\n");
-        let payload = VaultPayload {
-            entries: doc.entries,
-            layout: doc.layout,
-            source_name: ".env".into(),
-        };
+        let payload = VaultPayload::single(doc.entries, doc.layout, ".env".into());
 
         // Standard mode round trip.
         let (vf_std, _) = create_vault(
@@ -1072,8 +1501,8 @@ mod tests {
         .unwrap();
         let dk_std = unwrap_data_key(&vf_std, None).unwrap();
         let dec_std = decrypt_with_key(&vf_std, &dk_std).unwrap();
-        assert_eq!(dec_std.entries[0].key, "DEMO_KEY");
-        assert_eq!(dec_std.entries[0].value.as_str(), "super_secret_demo_val_12345");
+        assert_eq!(dec_std.default_entries()[0].key, "DEMO_KEY");
+        assert_eq!(dec_std.default_entries()[0].value.as_str(), "super_secret_demo_val_12345");
         let _ = fs::remove_file(vault_path(&vf_std.project_id).unwrap());
 
         // Strict mode round trip + wrong passphrase + tampered ciphertext + tampered AAD.
@@ -1089,7 +1518,7 @@ mod tests {
 
         let dk = unwrap_data_key(&vf_strict, Some(pass.as_str())).unwrap();
         let dec = decrypt_with_key(&vf_strict, &dk).unwrap();
-        assert_eq!(dec.entries[0].value.as_str(), "super_secret_demo_val_12345");
+        assert_eq!(dec.default_entries()[0].value.as_str(), "super_secret_demo_val_12345");
 
         // Wrong passphrase -> clear error.
         let wrong = unwrap_data_key(&vf_strict, Some("wrong-passphrase")).unwrap_err();
@@ -1118,11 +1547,7 @@ mod tests {
 
         let secret_val = format!("{}SecretValueForLogTest99", "cg_test_");
         let doc = DotenvDoc::parse(&format!("LOG_TEST_KEY={secret_val}\n"));
-        let payload = VaultPayload {
-            entries: doc.entries,
-            layout: doc.layout,
-            source_name: ".env".into(),
-        };
+        let payload = VaultPayload::single(doc.entries, doc.layout, ".env".into());
         let (vf, dk) = create_vault(
             "test-log".into(),
             r"C:\cg-test\log".into(),
@@ -1142,6 +1567,142 @@ mod tests {
         assert!(!new_slice.contains(&secret_val), "secret value leaked into events.jsonl!");
 
         lock_all();
+        let _ = fs::remove_file(vault_path(&vf.project_id).unwrap());
+    }
+
+    #[test]
+    fn recovery_key_unwrap_and_export_import_round_trip() {
+        let _lk = crate::secrets::discover::TEST_STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let log_file = store::data_dir().join("events.jsonl");
+        let before_len = fs::metadata(&log_file).map(|m| m.len()).unwrap_or(0);
+
+        let val_a = format!("{}alpha_rec_secret", "cg_test_");
+        let val_b = format!("{}beta_strict_secret", "cg_test_");
+        let doc_a = DotenvDoc::parse(&format!("API_KEY={val_a}\n"));
+        let doc_b = DotenvDoc::parse(&format!("DB_PASS={val_b}\n"));
+        let pass = Zeroizing::new("strict-recovery-pass-99".to_string());
+
+        let (vf_a, _) = create_vault(
+            "rec-std".into(),
+            r"C:\cg-test\rec-std".into(),
+            VaultMode::Standard,
+            None,
+            &VaultPayload::single(doc_a.entries, doc_a.layout, ".env".into()),
+        )
+        .unwrap();
+        let (vf_b, _) = create_vault(
+            "rec-strict".into(),
+            r"C:\cg-test\rec-strict".into(),
+            VaultMode::Strict,
+            Some(pass.clone()),
+            &VaultPayload::single(doc_b.entries, doc_b.layout, ".env".into()),
+        )
+        .unwrap();
+
+        let bundle_path = store::data_dir().join("test-backup.json");
+        // Refuses export while recovery keys are missing.
+        let missing_err = export_backup(&bundle_path, None).unwrap_err();
+        assert!(missing_err.to_string().contains("rec-std"));
+
+        let phrase_a = set_recovery(&vf_a.project_id, None).unwrap();
+        let phrase_b = set_recovery(&vf_b.project_id, Some(pass.clone())).unwrap();
+
+        // Wrong recovery phrase fails cleanly.
+        let loaded_a = load_vault_file(&vf_a.project_id).unwrap();
+        assert!(unwrap_with_recovery(&loaded_a, "WRONG-CODE-0000-0000-0000").is_err());
+
+        // Right recovery phrases unwrap both Standard and Strict without DPAPI.
+        let k_a = unwrap_with_recovery(&loaded_a, phrase_a.as_str()).unwrap();
+        assert_eq!(decrypt_with_key(&loaded_a, &k_a).unwrap().default_entries()[0].value.as_str(), val_a);
+        let loaded_b = load_vault_file(&vf_b.project_id).unwrap();
+        let k_b = unwrap_with_recovery(&loaded_b, phrase_b.as_str()).unwrap();
+        assert_eq!(decrypt_with_key(&loaded_b, &k_b).unwrap().default_entries()[0].value.as_str(), val_b);
+
+        // Export contains neither wrapped_dpapi nor any plaintext secret/phrase.
+        let exported = export_backup(&bundle_path, None).unwrap();
+        assert_eq!(exported.len(), 2);
+        let raw_bundle = fs::read_to_string(&bundle_path).unwrap();
+        assert!(!raw_bundle.contains("wrapped_dpapi"), "backup must strip wrapped_dpapi");
+        assert!(!raw_bundle.contains(&val_a) && !raw_bundle.contains(&val_b));
+        assert!(!raw_bundle.contains(phrase_a.as_str()) && !raw_bundle.contains(phrase_b.as_str()));
+
+        let mut phrases = HashMap::new();
+        phrases.insert(vf_a.project_id.clone(), phrase_a.clone());
+        phrases.insert(vf_b.project_id.clone(), phrase_b.clone());
+        let mut passes = HashMap::new();
+        let new_pass = Zeroizing::new("restored-strict-pass-42".to_string());
+        passes.insert(vf_b.project_id.clone(), new_pass.clone());
+
+        // Import refuses overwrite when replace = false.
+        let err_exists = import_backup(&bundle_path, &phrases, &passes, false).unwrap_err();
+        assert!(err_exists.to_string().contains("already exists"));
+
+        // Delete originals, import cleanly, and verify identical decrypted values.
+        let _ = fs::remove_file(vault_path(&vf_a.project_id).unwrap());
+        let _ = fs::remove_file(vault_path(&vf_b.project_id).unwrap());
+        let imported = import_backup(&bundle_path, &phrases, &passes, false).unwrap();
+        assert_eq!(imported.len(), 2);
+
+        let re_a = load_vault_file(&vf_a.project_id).unwrap();
+        let dk_re_a = unwrap_data_key(&re_a, None).unwrap();
+        assert_eq!(decrypt_with_key(&re_a, &dk_re_a).unwrap().default_entries()[0].value.as_str(), val_a);
+
+        let re_b = load_vault_file(&vf_b.project_id).unwrap();
+        let dk_re_b = unwrap_data_key(&re_b, Some(new_pass.as_str())).unwrap();
+        assert_eq!(decrypt_with_key(&re_b, &dk_re_b).unwrap().default_entries()[0].value.as_str(), val_b);
+
+        // No recovery phrase ever leaked into events.jsonl.
+        let all_logs = fs::read_to_string(&log_file).unwrap_or_default();
+        let new_slice = &all_logs[before_len as usize..];
+        assert!(!new_slice.contains(phrase_a.as_str()) && !new_slice.contains(phrase_b.as_str()));
+
+        let _ = fs::remove_file(&bundle_path);
+        let _ = fs::remove_file(vault_path(&vf_a.project_id).unwrap());
+        let _ = fs::remove_file(vault_path(&vf_b.project_id).unwrap());
+    }
+
+    #[test]
+    fn vault_v1_migrates_to_v2_and_isolates_profiles() {
+        let doc = DotenvDoc::parse("DB_HOST=dev.local\n");
+        let (mut vf, dk) = create_vault(
+            "prof-test".into(),
+            r"C:\cg-test\prof".into(),
+            VaultMode::Standard,
+            None,
+            &VaultPayload::single(doc.entries.clone(), doc.layout.clone(), ".env".into()),
+        )
+        .unwrap();
+
+        // Manually write a v1 ciphertext JSON (no `v` or `profiles` field) and verify clean migration.
+        let v1_json = serde_json::json!({
+            "entries": doc.entries,
+            "layout": doc.layout,
+            "source_name": ".env",
+        });
+        let pt = Zeroizing::new(serde_json::to_vec(&v1_json).unwrap());
+        let (nonce, ct) = aead_encrypt(&dk, &pt, &aad(&vf.project_id)).unwrap();
+        vf.nonce = nonce;
+        vf.ct = ct;
+        save_vault_file(&vf).unwrap();
+
+        let loaded = load_vault_file(&vf.project_id).unwrap();
+        let mut migrated = decrypt_with_key(&loaded, &dk).unwrap();
+        assert_eq!(migrated.v, 2);
+        assert_eq!(migrated.profile(Some("default")).unwrap().entries[0].value.as_str(), "dev.local");
+
+        // Add production profile without altering default profile.
+        let prod_doc = DotenvDoc::parse("DB_HOST=prod.internal\nSTRIPE_KEY=prod_123456\n");
+        let prod_prof = migrated.profile_mut(Some("production"), ".env.production");
+        prod_prof.entries = prod_doc.entries;
+        prod_prof.layout = prod_doc.layout;
+        let saved = encrypt_and_save(loaded, &dk, &migrated).unwrap();
+        assert_eq!(saved.profiles, vec!["default".to_string(), "production".to_string()]);
+
+        let dec2 = decrypt_with_key(&saved, &dk).unwrap();
+        assert_eq!(dec2.profile(Some("default")).unwrap().entries[0].value.as_str(), "dev.local");
+        assert_eq!(dec2.profile(Some("production")).unwrap().entries[0].value.as_str(), "prod.internal");
+        assert_eq!(dec2.profile(Some("production")).unwrap().entries.len(), 2);
+
         let _ = fs::remove_file(vault_path(&vf.project_id).unwrap());
     }
 }

@@ -116,7 +116,7 @@ fn load_or_create_baseline(c: &Current) -> (Baseline, bool) {
         // Baseline from a non-admin run never saw Defender exclusions: adopt the
         // current ones instead of calling every old exclusion "NEW".
         // (Older baselines stored [] for "not seen".)
-        if b.defender_exclusions.as_ref().map_or(true, |v| v.is_empty()) && c.defender_exclusions.is_some() {
+        if b.defender_exclusions.as_ref().is_none_or(|v| v.is_empty()) && c.defender_exclusions.is_some() {
             b.defender_exclusions = c.defender_exclusions.clone();
             let _ = std::fs::write(baseline_path(), serde_json::to_string_pretty(&b).unwrap_or_default());
         }
@@ -158,7 +158,8 @@ fn is_private_ip(s: &str) -> bool {
 fn hosts_findings(f: &mut Vec<Finding>) {
     let Ok(text) = std::fs::read_to_string(HOSTS) else { return };
     // Group by (severity, reason, target IP) so 50 lines of one redirect list = 1 finding.
-    let mut groups: Vec<(Severity, &'static str, String, Vec<String>, Vec<String>)> = Vec::new();
+    type HostsGroup = (Severity, &'static str, String, Vec<String>, Vec<String>);
+    let mut groups: Vec<HostsGroup> = Vec::new();
     for line in text.lines() {
         let t = line.trim().trim_start_matches('\u{feff}').trim();
         if t.is_empty() || t.starts_with('#') {

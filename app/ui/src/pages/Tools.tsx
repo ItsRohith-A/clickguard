@@ -1,7 +1,6 @@
 import { ClipboardCheck, FolderOpen, Plus, ScanText, ShieldCheck, Trash2, TriangleAlert, Undo2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { AppearancePanel } from "../components/Appearance";
 import { Banner, Button, Code, IconButton, Panel, SevBadge, TextArea, TextInput } from "../components/ui";
 import { api } from "../lib/ipc";
 import { useApp } from "../lib/store";
@@ -60,7 +59,7 @@ export function Tools() {
 
   return (
     <div className="grid grid-cols-12 gap-5">
-      <Panel className="col-span-12 xl:col-span-7" eyebrow="Analyzer" title="Is this command safe to run?" icon={ScanText}>
+      <Panel className="col-span-12 xl:col-span-7" eyebrow="Command analyzer" title="Is this command safe to run?" icon={ScanText}>
         <TextArea rows={6} placeholder="Paste a command a website or message asked you to run…" value={text} onChange={(e) => setText(e.target.value)} aria-label="Command to check" />
         <div className="mt-3 flex items-center gap-3">
           <Button variant="primary" icon={ScanText} disabled={!text.trim()} onClick={() => void check()}>
@@ -91,7 +90,7 @@ export function Tools() {
       </Panel>
 
       <div className="col-span-12 flex flex-col gap-5 xl:col-span-5">
-        <Panel eyebrow="Clipboard" title="Last blocked paste" icon={ClipboardCheck}>
+        <Panel eyebrow="Last blocked paste" title="From the clipboard guard" icon={ClipboardCheck}>
           {status?.last_blocked ? (
             <>
               <Code>{status.last_blocked}</Code>
@@ -106,7 +105,7 @@ export function Tools() {
           )}
         </Panel>
 
-        <Panel eyebrow="Allowlist" title="Trusted installer domains" icon={ShieldCheck}>
+        <Panel eyebrow="Trusted installer domains" title="Allowlist for download-and-run" icon={ShieldCheck}>
           <p className="text-[12px] text-muted-foreground">
             Download-and-run commands from these domains are not blocked (for example <span className="font-mono">get.scoop.sh</span>). Lure
             comments are blocked regardless.
@@ -147,7 +146,7 @@ export function Tools() {
           </ul>
         </Panel>
 
-        <Panel eyebrow="Data" title="Logs, backups and quarantine" icon={FolderOpen}>
+        <Panel eyebrow="Data folder" title="Logs, backups and quarantine" icon={FolderOpen}>
           <Code>{status?.data_dir ?? "…"}</Code>
           <Button className="mt-3" variant="subtle" icon={FolderOpen} onClick={() => api.openDataDir().catch((e) => fail("Could not open the folder", e))}>
             Open folder
@@ -155,7 +154,6 @@ export function Tools() {
         </Panel>
       </div>
 
-      <AppearancePanel className="col-span-12" />
     </div>
   );
 }

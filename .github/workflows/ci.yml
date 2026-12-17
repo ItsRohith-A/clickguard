@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable + clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.22.0
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm check
+
+      - name: Frontend unit tests
+        run: pnpm test:unit
+
+      - name: Build web frontend
+        run: pnpm web:build
+
+      - name: Playwright E2E smoke tests
+        run: pnpm test:e2e
+
+      - name: Cargo clippy
+        run: cargo clippy -p clickguard -- -D warnings
+
+      - name: Cargo tests
+        run: cargo test -p clickguard
+
+      - name: Build desktop app binary
+        run: cargo build -p clickguard-app

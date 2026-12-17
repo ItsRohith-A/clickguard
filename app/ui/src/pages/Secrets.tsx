@@ -14,6 +14,7 @@ import {
   Fingerprint,
   FolderGit2,
   FolderOpen,
+  GitCommitHorizontal,
   History,
   Info,
   KeyRound,
@@ -41,6 +42,7 @@ import {
   Drawer,
   Empty,
   IconButton,
+  IconChip,
   ProgressBar,
   SearchInput,
   Segmented,
@@ -57,6 +59,7 @@ import type {
   ApprovedCommand,
   ConflictPrefer,
   EventItem,
+  GitHistoryFinding,
   GitState,
   MaskedKey,
   SecretFile,
@@ -138,6 +141,7 @@ export function Secrets() {
   const scanSecrets = useApp((s) => s.scanSecrets);
   const vaultProjects = useApp((s) => s.vaultProjects);
   const refreshVaultProjects = useApp((s) => s.refreshVaultProjects);
+  const editVaultTarget = useApp((s) => s.editVaultTarget);
   const lockVault = useApp((s) => s.lockVault);
   const status = useApp((s) => s.status);
   const toast = useApp((s) => s.toast);
@@ -154,11 +158,30 @@ export function Secrets() {
   const [watch, setWatch] = useState<WatchStatus | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [approvedCmds, setApprovedCmds] = useState<ApprovedCommand[]>([]);
+  const [gitHistory, setGitHistory] = useState<GitHistoryFinding[]>([]);
+  const [gitScanning, setGitScanning] = useState(false);
 
   const loadWatch = useCallback(() => {
     api.secretsWatchStatus().then(setWatch).catch(() => {});
     api.secretsApprovedList().then(setApprovedCmds).catch(() => {});
+    api.secretsGitHistoryCached().then(setGitHistory).catch(() => {});
   }, []);
+
+  const runGitHistoryScan = async () => {
+    setGitScanning(true);
+    try {
+      const list = await api.secretsGitHistoryScan();
+      setGitHistory(list);
+      toast({
+        kind: list.length ? "warn" : "ok",
+        title: list.length ? `Found ${list.length} secret(s) in Git commit history` : "No leaked secrets found in recent Git history",
+      });
+    } catch (err) {
+      fail("Git history scan failed", err);
+    } finally {
+      setGitScanning(false);
+    }
+  };
 
   useEffect(() => {
     if (!useApp.getState().secretsScan) void scanSecrets();
@@ -175,6 +198,14 @@ export function Secrets() {
     const fresh = secretsScan.files.find((f) => f.path === selected.path) ?? null;
     if (fresh !== selected) setSelected(fresh);
   }, [secretsScan, selected]);
+
+  useEffect(() => {
+    if (!editVaultTarget) return;
+    const targetProj = vaultProjects.find((p) => p.project_id === editVaultTarget.projectId);
+    if (targetProj) {
+      setSelectedProject(targetProj);
+    }
+  }, [editVaultTarget, vaultProjects]);
 
   useEffect(() => {
     if (!selectedProject) return;
@@ -331,18 +362,35 @@ export function Secrets() {
         />
       </div>
 
+      {(() => {
+        const missingRec = vaultProjects.filter((p) => !p.has_recovery);
+        if (missingRec.length === 0) return null;
+        return (
+          <Banner
+            tone="warn"
+            title={`${missingRec.length} vault project${missingRec.length === 1 ? "" : "s"} ha${missingRec.length === 1 ? "s" : "ve"} no recovery key`}
+            action={
+              <Button size="sm" variant="outline" onClick={() => setSelectedProject(missingRec[0] ?? null)}>
+                Set up recovery
+              </Button>
+            }
+          >
+            Without a recovery key, reinstalling Windows or losing your profile makes{" "}
+            <span className="font-mono">{missingRec.map((p) => p.name).join(", ")}</span> unreadable.
+          </Banner>
+        );
+      })()}
+
       {/* Vault projects section */}
       <section className="glass flex flex-col gap-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <span className="grid size-9 place-items-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
-              <Lock className="size-4" aria-hidden />
-            </span>
+            <IconChip icon={Lock} />
             <div>
-              <div className="eyebrow">Local encrypted vault</div>
-              <h2 className="text-[15px] font-bold tracking-tight">
+              <h2 className="text-[14px] font-semibold tracking-tight">Local encrypted vault</h2>
+              <div className="text-[11.5px] text-muted-foreground">
                 {vaultProjects.length} protected project{vaultProjects.length === 1 ? "" : "s"}
-              </h2>
+              </div>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -433,14 +481,12 @@ export function Secrets() {
       <section className="glass flex flex-col gap-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <span className="grid size-9 place-items-center rounded-xl bg-brand-2/12 text-brand-2 ring-1 ring-brand-2/25">
-              <Radar className="size-4" aria-hidden />
-            </span>
+            <IconChip icon={Radar} />
             <div>
-              <div className="eyebrow">Secret-file watch</div>
-              <h2 className="text-[15px] font-bold tracking-tight">
+              <h2 className="text-[14px] font-semibold tracking-tight">Secret-file watch</h2>
+              <div className="text-[11.5px] text-muted-foreground">
                 {watch ? `${watch.watched_secrets} secret file(s) · ${watch.decoy_count} decoy(s)` : "Loading watch state…"}
-              </h2>
+              </div>
             </div>
           </div>
           <label className="flex items-center gap-2.5 text-[12.5px] font-medium">
@@ -537,6 +583,54 @@ export function Secrets() {
           Remove them from Git tracking and rotate any exposed keys: secrets in Git history remain readable even after deleting the file.
         </Banner>
       ) : null}
+
+      {/* Git commit history secret scan (#16) */}
+      <section className="glass flex flex-col gap-3 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <IconChip icon={GitCommitHorizontal} />
+            <div>
+              <h2 className="text-[14px] font-semibold tracking-tight">Git commit history scan</h2>
+              <div className="text-[11.5px] text-muted-foreground">
+                Checks up to 500 commits per repository (last 2 years, 30 s budget) without storing plaintext values.
+              </div>
+            </div>
+          </div>
+          <Button size="sm" variant="subtle" icon={GitCommitHorizontal} busy={gitScanning} onClick={() => void runGitHistoryScan()}>
+            {gitScanning ? "Scanning history…" : "Scan Git history"}
+          </Button>
+        </div>
+        {gitHistory.length > 0 ? (
+          <div className="overflow-x-auto rounded-xl border border-border">
+            <table className="w-full text-left text-[12px]">
+              <thead className="border-b border-border bg-fg/[0.03] text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                <tr>
+                  <th className="px-3 py-2">Severity</th>
+                  <th className="px-3 py-2">Commit</th>
+                  <th className="px-3 py-2">File</th>
+                  <th className="px-3 py-2">Key</th>
+                  <th className="px-3 py-2">Masked</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {gitHistory.slice(0, 12).map((g, idx) => (
+                  <tr key={`${g.commit}-${g.file}-${g.key_name}-${idx}`}>
+                    <td className="px-3 py-2"><SevBadge severity={g.severity} /></td>
+                    <td className="px-3 py-2 font-mono text-[11px]">{g.commit}</td>
+                    <td className="px-3 py-2 max-w-[200px] truncate font-mono text-[11px]" title={`${g.repo_root}\\${g.file}`}>{g.file}</td>
+                    <td className="px-3 py-2 font-mono font-semibold">{g.key_name}</td>
+                    <td className="px-3 py-2 font-mono text-muted-foreground">{g.masked}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-border bg-fg/[0.02] px-4 py-2.5 text-[12px] text-muted-foreground">
+            No Git history leaks recorded yet. Run <span className="font-mono">Scan Git history</span> (or <span className="font-mono">clickguard secrets scan --history</span>) to audit prior commits.
+          </div>
+        )}
+      </section>
 
       {secretsScan?.partial ? (
         <Banner
@@ -975,9 +1069,13 @@ function ProjectDrawer({
   const confirm = useApp((s) => s.confirm);
   const refreshVaultProjects = useApp((s) => s.refreshVaultProjects);
   const setVaultUnlockState = useApp((s) => s.setVaultUnlockState);
+  const editVaultTarget = useApp((s) => s.editVaultTarget);
+  const setEditVaultTarget = useApp((s) => s.setEditVaultTarget);
   const refreshStatus = useApp((s) => s.refreshStatus);
   const scanSecrets = useApp((s) => s.scanSecrets);
 
+  const [activeProfile, setActiveProfile] = useState("default");
+  const [newProfileInput, setNewProfileInput] = useState("");
   const [keys, setKeys] = useState<MaskedKey[]>([]);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [pass, setPass] = useState("");
@@ -995,6 +1093,8 @@ function ProjectDrawer({
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [restoreDeleteVault, setRestoreDeleteVault] = useState(false);
   const [helloAvail, setHelloAvail] = useState(false);
+  const [recoveryPhrase, setRecoveryPhrase] = useState<string | null>(null);
+  const [copiedRecovery, setCopiedRecovery] = useState(false);
 
   useEffect(() => {
     api.secretsHelloAvailable().then(setHelloAvail).catch(() => setHelloAvail(false));
@@ -1005,9 +1105,9 @@ function ProjectDrawer({
     setRevealSecs(0);
   }, []);
 
-  const loadUnlockedData = useCallback(async (pid: string, name: string) => {
+  const loadUnlockedData = useCallback(async (pid: string, name: string, prof: string) => {
     try {
-      const [k, evs] = await Promise.all([api.secretsKeys(pid), api.recentEvents(120)]);
+      const [k, evs] = await Promise.all([api.secretsKeys(pid, prof), api.recentEvents(120)]);
       setKeys(k);
       setEvents(
         evs.filter(
@@ -1024,12 +1124,22 @@ function ProjectDrawer({
   useEffect(() => {
     clearReveal();
     setPass("");
-    setNewKey("");
+    if (project && editVaultTarget && project.project_id === editVaultTarget.projectId) {
+      setNewKey(editVaultTarget.key);
+      setEditVaultTarget(null);
+    } else {
+      setNewKey("");
+    }
     setNewVal("");
     setKeys([]);
+    setRecoveryPhrase(null);
+    setCopiedRecovery(false);
     if (!project) return;
+    const profList = project.profiles?.length ? project.profiles : ["default"];
+    const nextProf = profList.includes(activeProfile) ? activeProfile : profList[0]!;
+    if (nextProf !== activeProfile) setActiveProfile(nextProf);
     if (project.unlocked) {
-      void loadUnlockedData(project.project_id, project.name);
+      void loadUnlockedData(project.project_id, project.name, nextProf);
     } else {
       api
         .recentEvents(80)
@@ -1080,7 +1190,7 @@ function ProjectDrawer({
       setVaultUnlockState(st);
       setPass("");
       await refreshVaultProjects();
-      await loadUnlockedData(project.project_id, project.name);
+      await loadUnlockedData(project.project_id, project.name, activeProfile);
       toast({ kind: "ok", title: `Unlocked ${project.name}` });
     } catch (err) {
       fail("Unlock failed", err);
@@ -1095,7 +1205,7 @@ function ProjectDrawer({
       const st = await api.secretsUnlockHello(project.project_id);
       setVaultUnlockState(st);
       await refreshVaultProjects();
-      await loadUnlockedData(project.project_id, project.name);
+      await loadUnlockedData(project.project_id, project.name, activeProfile);
       toast({ kind: "ok", title: `Unlocked ${project.name} with Windows Hello` });
     } catch (err) {
       fail("Windows Hello unlock failed — enter your passphrase", err);
@@ -1117,13 +1227,51 @@ function ProjectDrawer({
     }
   };
 
+  const setupRecovery = async () => {
+    setBusy(true);
+    try {
+      const phrase = await api.secretsRecoverySet(
+        project.project_id,
+        project.mode === "strict" && !project.unlocked ? pass : null,
+      );
+      setRecoveryPhrase(phrase);
+      await refreshVaultProjects();
+      toast({ kind: "ok", title: "Recovery key generated — save it offline now" });
+    } catch (err) {
+      fail("Could not configure recovery key", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeRecovery = async () => {
+    const ok = await confirm({
+      title: `Remove recovery key from ${project.name}?`,
+      body: "You will no longer be able to restore this project on another Windows user or PC without setting up a new key.",
+      confirm: "Remove key",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await api.secretsRecoveryClear(project.project_id);
+      setRecoveryPhrase(null);
+      await refreshVaultProjects();
+      toast({ kind: "info", title: "Recovery key removed" });
+    } catch (err) {
+      fail("Could not remove recovery key", err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reveal = async (keyName: string) => {
     if (revealed?.key === keyName) {
       clearReveal();
       return;
     }
     try {
-      const val = await api.secretsReveal(project.project_id, keyName);
+      const val = await api.secretsReveal(project.project_id, keyName, activeProfile);
       setRevealed({ key: keyName, value: val, expiresAt: Date.now() + 20_000 });
     } catch (err) {
       fail(`Could not reveal ${keyName}`, err);
@@ -1132,7 +1280,7 @@ function ProjectDrawer({
 
   const copyKey = async (keyName: string) => {
     try {
-      await api.secretsCopy(project.project_id, keyName);
+      await api.secretsCopy(project.project_id, keyName, activeProfile);
       toast({ kind: "ok", title: `Copied ${keyName}`, body: "Clipboard will be cleared automatically after 30 seconds." });
     } catch (err) {
       fail(`Could not copy ${keyName}`, err);
@@ -1144,12 +1292,12 @@ function ProjectDrawer({
     if (!k) return;
     setBusy(true);
     try {
-      await api.secretsSet(project.project_id, k, newVal);
+      await api.secretsSet(project.project_id, k, newVal, activeProfile);
       setNewKey("");
       setNewVal("");
       await refreshVaultProjects();
-      await loadUnlockedData(project.project_id, project.name);
-      toast({ kind: "ok", title: `Saved ${k}` });
+      await loadUnlockedData(project.project_id, project.name, activeProfile);
+      toast({ kind: "ok", title: `Saved ${k} (${activeProfile})` });
     } catch (err) {
       fail("Could not save key", err);
     } finally {
@@ -1160,17 +1308,17 @@ function ProjectDrawer({
   const deleteKey = async (keyName: string) => {
     const ok = await confirm({
       title: `Delete ${keyName}?`,
-      body: <>This removes <span className="font-mono">{keyName}</span> from the encrypted vault for {project.name}.</>,
+      body: <>This removes <span className="font-mono">{keyName}</span> from profile <span className="font-mono">{activeProfile}</span> for {project.name}.</>,
       confirm: "Delete key",
       danger: true,
     });
     if (!ok) return;
     setBusy(true);
     try {
-      await api.secretsDelete(project.project_id, keyName);
+      await api.secretsDelete(project.project_id, keyName, activeProfile);
       if (revealed?.key === keyName) clearReveal();
       await refreshVaultProjects();
-      await loadUnlockedData(project.project_id, project.name);
+      await loadUnlockedData(project.project_id, project.name, activeProfile);
       toast({ kind: "info", title: `Deleted ${keyName}` });
     } catch (err) {
       fail("Could not delete key", err);
@@ -1184,7 +1332,7 @@ function ProjectDrawer({
       title: `Restore plaintext .env for ${project.name}?`,
       body: (
         <>
-          This writes all decrypted secrets back to disk at <span className="font-mono">{project.root}</span>.
+          This writes decrypted secrets from profile <span className="font-mono">{activeProfile}</span> back to disk at <span className="font-mono">{project.root}</span>.
           {restoreDeleteVault ? " The encrypted vault file will also be deleted." : " The encrypted vault will be kept."}
         </>
       ),
@@ -1198,6 +1346,7 @@ function ProjectDrawer({
         project.project_id,
         restoreDeleteVault,
         project.mode === "strict" && !project.unlocked ? pass : null,
+        activeProfile,
       );
       clearReveal();
       await refreshVaultProjects();
@@ -1212,7 +1361,8 @@ function ProjectDrawer({
     }
   };
 
-  const runSnippet = "clickguard run -- npm run dev";
+  const runSnippet = activeProfile === "default" ? "clickguard run -- npm run dev" : `clickguard run --profile ${activeProfile} -- npm run dev`;
+  const allProfiles = Array.from(new Set([...(project.profiles ?? ["default"]), activeProfile]));
 
   return (
     <Drawer
@@ -1300,6 +1450,48 @@ function ProjectDrawer({
           </div>
         ) : (
           <>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-fg/[0.02] p-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="px-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Profile</span>
+                {allProfiles.map((pr) => (
+                  <button
+                    key={pr}
+                    type="button"
+                    onClick={() => {
+                      setActiveProfile(pr);
+                      void loadUnlockedData(project.project_id, project.name, pr);
+                    }}
+                    className={cx(
+                      "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors",
+                      activeProfile === pr ? "bg-primary text-primary-foreground" : "bg-fg/[0.05] text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {pr}
+                  </button>
+                ))}
+              </div>
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const p = newProfileInput.trim().toLowerCase();
+                  if (!p) return;
+                  setNewProfileInput("");
+                  setActiveProfile(p);
+                  setKeys([]);
+                }}
+              >
+                <input
+                  type="text"
+                  value={newProfileInput}
+                  onChange={(e) => setNewProfileInput(e.target.value)}
+                  placeholder="+ profile"
+                  aria-label="New vault profile name"
+                  className="h-7 w-24 rounded-md border border-border bg-input px-2 font-mono text-[11px] outline-none focus:border-primary"
+                />
+              </form>
+            </div>
+
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <div className="eyebrow">Keys ({keys.length})</div>
@@ -1414,6 +1606,65 @@ function ProjectDrawer({
           </p>
         </div>
 
+        <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-fg/[0.02] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="eyebrow">Recovery key</div>
+              <div className="mt-0.5 text-[12px] text-muted-foreground">
+                {project.has_recovery
+                  ? "Configured — lets you export and restore this vault on another PC without DPAPI."
+                  : "Not configured — set up an offline phrase so reinstalling Windows will not lock you out."}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                busy={busy}
+                disabled={project.mode === "strict" && !project.unlocked && !pass}
+                onClick={() => void setupRecovery()}
+              >
+                {project.has_recovery ? "Replace" : "Set up"}
+              </Button>
+              {project.has_recovery ? (
+                <Button size="sm" variant="ghost" busy={busy} onClick={() => void removeRecovery()}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          </div>
+          {recoveryPhrase ? (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-sev-medium/40 bg-sev-medium/[0.08] p-3">
+              <div className="text-[12px] font-semibold text-foreground">
+                Save this recovery phrase now — ClickGuard never stores it and will not show it again:
+              </div>
+              <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+                <code className="selectable flex-1 font-mono text-[13px] font-bold tracking-wider">{recoveryPhrase}</code>
+                <IconButton
+                  label="Copy recovery phrase (clears in 30s)"
+                  icon={copiedRecovery ? Check : Copy}
+                  onClick={() => {
+                    const phraseCopy = recoveryPhrase;
+                    void navigator.clipboard?.writeText(phraseCopy);
+                    setCopiedRecovery(true);
+                    window.setTimeout(() => {
+                      setCopiedRecovery(false);
+                      void navigator.clipboard?.readText().then((cur) => {
+                        if (cur === phraseCopy) return navigator.clipboard?.writeText("");
+                      }).catch(() => {});
+                    }, 30_000);
+                  }}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button size="sm" variant="primary" icon={Check} onClick={() => setRecoveryPhrase(null)}>
+                  I saved it
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+
         <div className="flex flex-col gap-2">
           <div className="eyebrow flex items-center gap-1.5">
             <History className="size-3.5" aria-hidden /> Recent access log
@@ -1478,6 +1729,7 @@ function ImportModal({
   const refreshStatus = useApp((s) => s.refreshStatus);
 
   const [strict, setStrict] = useState(false);
+  const [profile, setProfile] = useState("default");
   const [pass, setPass] = useState("");
   const [pass2, setPass2] = useState("");
   const [showPass, setShowPass] = useState(false);
@@ -1489,6 +1741,8 @@ function ImportModal({
   useEffect(() => {
     if (!file) return;
     setStrict(false);
+    const fn = fileName(file.path).toLowerCase();
+    setProfile(fn.startsWith(".env.") && fn.slice(5) ? fn.slice(5) : "default");
     setPass("");
     setPass2("");
     setConflicts(null);
@@ -1520,6 +1774,7 @@ function ImportModal({
         strict,
         strict ? pass : null,
         conflicts ? resolutions : undefined,
+        profile.trim() || null,
       );
       if (res.needs_resolution) {
         const init: Record<string, ConflictPrefer> = {};
@@ -1616,6 +1871,16 @@ function ImportModal({
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">
+              <div>
+                <div className="eyebrow mb-1">Target profile</div>
+                <TextInput
+                  placeholder="default (or production, staging, local)"
+                  value={profile}
+                  onChange={(e) => setProfile(e.target.value)}
+                  aria-label="Target vault profile"
+                  className="font-mono text-[12px]"
+                />
+              </div>
               <div className="eyebrow">Protection mode</div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button

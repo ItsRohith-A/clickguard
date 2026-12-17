@@ -11,6 +11,7 @@ export interface GuardConfig {
   network: boolean;
   autoblock: boolean;
   tripwire: boolean;
+  canary?: boolean;
 }
 export interface GuardState extends GuardConfig {
   running: boolean;
@@ -43,6 +44,18 @@ export interface IntelStatus {
   sources: SourceStatus[];
 }
 
+export interface CanaryFile {
+  path: string;
+  project: string;
+  key_names: string[];
+}
+
+export interface CanaryStatus {
+  enabled: boolean;
+  count: number;
+  canaries: CanaryFile[];
+}
+
 export interface Status {
   guard: GuardState;
   guard_error: string | null;
@@ -51,6 +64,8 @@ export interface Status {
   last_blocked: string | null;
   net: NetStats;
   dns_live: boolean;
+  proc_etw?: boolean;
+  canary?: CanaryStatus;
   intel: IntelStatus;
   vault?: UnlockState;
   pending_approvals?: number;
@@ -68,6 +83,8 @@ export interface Conn {
   reasons: string[];
   signed: boolean | null;
   action: string | null;
+  first_seen?: string | null;
+  first_seen_label?: string | null;
 }
 
 export interface FirewallRule {
@@ -170,6 +187,9 @@ export interface ProcEntry {
   connections: number;
   risk: Severity | null;
   reasons: string[];
+  score: number;
+  first_seen?: string | null;
+  first_seen_label?: string | null;
 }
 export interface ProcScan {
   processes: ProcEntry[];
@@ -225,6 +245,9 @@ export interface IncidentAsset {
 export interface RotationItem {
   key: string;
   rotated: boolean;
+  provider?: string | null;
+  console_url?: string | null;
+  source?: string | null;
 }
 export interface Recommendation {
   title: string;
@@ -332,12 +355,15 @@ export interface VaultProject {
   mode: VaultMode;
   key_count: number;
   key_names: string[];
+  profiles?: string[];
   created: string;
   updated: string;
   last_used: string | null;
   unlocked: boolean;
   remaining_secs: number | null;
   hello_enabled?: boolean;
+  has_recovery?: boolean;
+  score?: number;
 }
 
 export interface MaskedKey {
@@ -414,4 +440,110 @@ export interface ApprovedCommand {
   parent: string;
   command_label: string;
   created: string;
+}
+
+export interface LogSettings {
+  retention_days: number;
+  live_bytes: number;
+  rotated_bytes: number;
+  rotated_files: number;
+}
+
+export interface UninstallStep {
+  name: string;
+  status: "ok" | "skip" | "fail";
+  detail: string;
+}
+
+export interface UninstallPlan {
+  steps: UninstallStep[];
+  vault_count: number;
+}
+
+export interface BackupProjectInfo {
+  project_id: string;
+  name: string;
+  root: string;
+  mode: VaultMode;
+  key_count: number;
+  exists_locally: boolean;
+}
+
+export interface BackupExportResult {
+  path: string;
+  projects: string[];
+}
+
+export interface IncidentExportResult {
+  path: string;
+  content: string;
+}
+
+export interface SenseSummary {
+  new_findings: number;
+  new_incidents: number;
+  duration_ms: number;
+  procs: ProcScan;
+  secrets: SecretScan;
+  incidents: IncidentList;
+}
+
+export type PersistenceDiff = "added" | "changed" | "removed" | "unchanged";
+
+export interface PersistenceEntry {
+  id: string;
+  category: string;
+  name: string;
+  location: string;
+  command: string;
+  exe_path: string;
+  signed: boolean | null;
+  signer: string;
+  first_seen: string;
+  change: PersistenceDiff;
+  removable: boolean;
+}
+
+export interface GitHistoryFinding {
+  repo_root: string;
+  commit: string;
+  date: string;
+  file: string;
+  key_name: string;
+  pattern_name: string;
+  severity: Severity;
+  masked: string;
+}
+
+export interface ShellIntegrationStatus {
+  installed: boolean;
+  profile_paths: string[];
+  active_profiles: string[];
+}
+
+export interface ExtensionEntry {
+  browser: string;
+  profile: string;
+  id: string;
+  name: string;
+  version: string;
+  sideloaded: boolean;
+  is_new: boolean;
+  permissions: string[];
+  host_permissions: string[];
+  reasons: string[];
+  risk: Severity;
+  path: string;
+}
+
+export interface BrowserScanResult {
+  extensions: ExtensionEntry[];
+  total: number;
+  risky: number;
+  new_count: number;
+  scanned_at: string;
+}
+
+export interface AppPrefs {
+  onboarded: boolean;
 }

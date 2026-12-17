@@ -68,8 +68,23 @@ pub fn collect() -> Vec<Finding> {
     crate::tamper::check(&mut f);
     network_now(&mut f);
     secrets(&mut f);
-    f.sort_by(|a, b| b.severity.cmp(&a.severity));
+    browser_extensions(&mut f);
+    f.sort_by_key(|a| std::cmp::Reverse(a.severity));
     f
+}
+
+fn browser_extensions(f: &mut Vec<Finding>) {
+    let scan = crate::browsers::scan_extensions();
+    for ext in scan.extensions.into_iter().filter(|e| e.risk >= Severity::High).take(15) {
+        f.push(Finding {
+            severity: ext.risk,
+            area: "browser",
+            location: format!("{} ({}) · {}", ext.browser, ext.profile, ext.name),
+            reason: ext.reasons.join("; "),
+            evidence: ext.id,
+            fix: None,
+        });
+    }
 }
 
 fn secrets(f: &mut Vec<Finding>) {

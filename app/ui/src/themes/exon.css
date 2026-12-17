@@ -1,0 +1,71 @@
+/*
+ * Theme: Exon Obsidian (default)
+ * Matte charcoal sidebar (#07080a), deep obsidian canvas (#0b0c0f), and luminous emerald (#22c55e)
+ * paired with periwinkle forecast blue (#60a5fa).
+ */
+
+[data-theme="exon"] {
+  --background: #f5f6f8;
+  --sidebar: #eceef2;
+  --foreground: #0b0c0f;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #e5e7eb;
+  --muted-foreground: #525866;
+  --border: #e2e4e9;
+  --border-strong: #cdd1da;
+  --input: #ffffff;
+  --primary: #15803d;
+  --primary-foreground: #ffffff;
+  --brand-2: #22c55e;
+  --ok: #15803d;
+  --info: #2563eb;
+  --sev-low: #4b5563;
+  --sev-medium: #b45309;
+  --sev-high: #c2410c;
+  --sev-critical: #dc2626;
+  --danger: #dc2626;
+  --danger-foreground: #ffffff;
+  --shade: oklch(0.3 0.02 260 / 0.3);
+  --glass: rgb(255 255 255 / 0.92);
+  --glass-border: rgb(15 23 42 / 0.08);
+  --grid-line: rgb(15 23 42 / 0.03);
+  --glow-1: rgb(22 163 74 / 0.12);
+  --glow-2: rgb(37 99 235 / 0.08);
+  --elev-1: 0 1px 2px rgb(15 23 42 / 0.05);
+  --elev-2: 0 14px 36px -12px rgb(15 23 42 / 0.16), 0 2px 6px rgb(15 23 42 / 0.05);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.8);
+}
+
+[data-theme="exon"].dark {
+  --background: #0b0c0f;
+  --sidebar: #07080a;
+  --foreground: #f3f4f6;
+  --card: #121418;
+  --popover: #171a20;
+  --muted: #171a20;
+  --muted-foreground: #9ca3af;
+  --border: #20232b;
+  --border-strong: #2d313d;
+  --input: #14161b;
+  --primary: #22c55e;
+  --primary-foreground: #05160c;
+  --brand-2: #4ade80;
+  --ok: #4ade80;
+  --info: #60a5fa;
+  --sev-low: #9ca3af;
+  --sev-medium: #fbbf24;
+  --sev-high: #fb923c;
+  --sev-critical: #f87171;
+  --danger: #ef4444;
+  --danger-foreground: #ffffff;
+  --shade: #000000;
+  --glass: #121418;
+  --glass-border: rgb(255 255 255 / 0.075);
+  --grid-line: rgb(255 255 255 / 0);
+  --glow-1: rgb(34 197 94 / 0.14);
+  --glow-2: rgb(96 165 250 / 0.08);
+  --elev-1: 0 1px 2px rgb(0 0 0 / 0.45);
+  --elev-2: 0 24px 52px -16px rgb(0 0 0 / 0.85), 0 4px 16px rgb(0 0 0 / 0.45);
+  --highlight: inset 0 1px 0 rgb(255 255 255 / 0.035);
+}

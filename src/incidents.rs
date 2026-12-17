@@ -100,6 +100,9 @@ pub enum Status {
 pub struct RotationItem {
     pub key: String,
     pub rotated: bool,
+    pub provider: Option<String>,
+    pub console_url: Option<String>,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -258,11 +261,9 @@ fn backfill(e: &mut Ev) {
 }
 
 fn read_events() -> Vec<Ev> {
-    let text = std::fs::read_to_string(store::data_dir().join("events.jsonl")).unwrap_or_default();
     let since = Local::now() - ChronoDuration::days(LOOKBACK_DAYS);
     let mut out = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+    for v in store::read_events(since) {
         let Some(time_raw) = v["time"].as_str() else { continue };
         let Ok(t) = DateTime::parse_from_rfc3339(time_raw) else { continue };
         let time = t.with_timezone(&Local);
@@ -356,6 +357,9 @@ fn technique(rule_or_kind: &str) -> Option<Technique> {
     }
     if r == "clipper" {
         return t("T1115", "Clipboard Data");
+    }
+    if r.contains("ransomware") {
+        return t("T1486", "Data Encrypted for Impact");
     }
     if r.contains("telegram") || r.contains("discord") || r.contains("paste") || r.contains("file drop") || r.contains("webhook") {
         return t("T1567", "Exfiltration Over Web Service");
@@ -506,6 +510,16 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
     } else if has("persistence") {
         let t = evs.iter().find_map(|e| e.meta.target.clone()).unwrap_or_default();
         ("Malware persistence found".to_string(), format!("Something set itself to start automatically: {t}."))
+    } else if has("ransomware-canary") || has("ransomware-burst") {
+        let target = evs.iter().find_map(|e| e.meta.target.clone()).unwrap_or_else(|| "personal folders".into());
+        (
+            "Possible ransomware activity detected".to_string(),
+            if has("ransomware-canary") {
+                format!("A program modified or encrypted decoy canary file {target}.")
+            } else {
+                format!("Rapid burst of high-entropy file writes/renames detected in {target}.")
+            },
+        )
     } else if has("evasion") {
         (format!("Protection blocked by {prog_name}"), "A program tried to stop ClickGuard from starting.".to_string())
     } else {
@@ -599,7 +613,7 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
             None => remotes.push((label, ip, port, 1, e.severity)),
         }
     }
-    remotes.sort_by(|a, b| b.3.cmp(&a.3));
+    remotes.sort_by_key(|a| std::cmp::Reverse(a.3));
     for (i, (label, ip, port, count, _)) in remotes.iter().take(3).enumerate() {
         let id = format!("remote{i}");
         nodes.push(Node {
@@ -616,7 +630,7 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
     }
     // Credential stores / secret files / tampered settings / persistence targets.
     let mut targets: Vec<(String, &'static str, usize)> = Vec::new();
-    for e in evs.iter().filter(|e| matches!(kind(e), "cred-read" | "secret-read" | "tamper" | "persistence" | "clipper" | "evasion")) {
+    for e in evs.iter().filter(|e| matches!(kind(e), "cred-read" | "secret-read" | "tamper" | "persistence" | "clipper" | "evasion" | "ransomware-canary" | "ransomware-burst")) {
         let Some(raw_t) = e.meta.target.clone() else { continue };
         let t = if kind(e) == "secret-read" {
             raw_t.split(" (").next().unwrap_or(&raw_t).to_string()
@@ -674,10 +688,15 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
             tags.push("wallet swap".into());
         }
         let user_folder = prog_path.as_deref().map(crate::net::user_writable).unwrap_or(false);
+        let rep_suffix = prog_path
+            .as_deref()
+            .and_then(crate::reputation::lookup_path)
+            .map(|r| format!(" First seen {}.", crate::reputation::first_seen_label(&r.first_seen)))
+            .unwrap_or_default();
         assets.push(Asset {
             kind: "process",
             name: prog_name.clone(),
-            sub: prog_path.as_deref().map(short_path_folder).unwrap_or_default(),
+            sub: prog_path.as_deref().map(short_path_folder).unwrap_or_else(|| "".into()),
             path: prog_path.clone(),
             pid: prog_pid,
             alive,
@@ -685,11 +704,16 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
             tags,
             state: if contained { "contained" } else { "compromised" },
             note: if contained {
-                "Stopped. It can no longer act on this PC.".into()
+                format!("Stopped. It can no longer act on this PC.{rep_suffix}")
             } else if alive {
-                format!("Running now as PID {}.{}", prog_pid.unwrap_or(0), if user_folder { " Its file is in a user-writable folder." } else { "" })
+                format!(
+                    "Running now as PID {}.{}{}",
+                    prog_pid.unwrap_or(0),
+                    if user_folder { " Its file is in a user-writable folder." } else { "" },
+                    rep_suffix
+                )
             } else {
-                "Not running right now.".into()
+                format!("Not running right now.{rep_suffix}")
             },
         });
     }
@@ -734,12 +758,12 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
         });
     }
 
-    // ---------------- rotation keys (from secret-read events + matching/active vault projects)
-    let mut rot_set: BTreeSet<String> = BTreeSet::new();
+    // ---------------- rotation keys (from secret-read events + matching/active vault projects + git history)
+    let mut rot_sources: std::collections::BTreeMap<String, &'static str> = std::collections::BTreeMap::new();
     for e in evs.iter().filter(|e| kind(e) == "secret-read") {
         for k in &e.meta.keys {
             if !k.trim().is_empty() {
-                rot_set.insert(k.clone());
+                rot_sources.entry(k.clone()).or_insert("secret read");
             }
         }
     }
@@ -750,18 +774,35 @@ fn build(id_key: &str, evs: &[&Ev], responses: &[&Ev], saved: Option<&Saved>) ->
                 e.detail.to_lowercase().contains(&vf.root.to_lowercase())
                     || e.meta.target.as_deref().is_some_and(|t| t.to_lowercase().contains(&vf.name.to_lowercase()))
             });
-            if matches_proj || rot_set.is_empty() {
+            if matches_proj || rot_sources.is_empty() {
                 for k in &vf.key_names {
-                    rot_set.insert(k.clone());
+                    rot_sources.entry(k.clone()).or_insert("secret read");
                 }
             }
         }
+        let git_hist = crate::secrets::discover::cached_git_history();
+        for gh in git_hist {
+            let matches_root = evs.iter().any(|e| {
+                e.detail.to_lowercase().contains(&gh.repo_root.to_lowercase())
+                    || e.meta.target.as_deref().is_some_and(|t| gh.repo_root.to_lowercase().contains(&t.to_lowercase()))
+            });
+            if matches_root || rot_sources.contains_key(&gh.key_name) {
+                rot_sources.entry(gh.key_name).or_insert("git history");
+            }
+        }
     }
-    let rotation_keys: Vec<RotationItem> = rot_set
+    let rotation_keys: Vec<RotationItem> = rot_sources
         .into_iter()
-        .map(|k| {
+        .map(|(k, src)| {
             let rotated = saved.and_then(|s| s.rotated.get(&k).copied()).unwrap_or(false);
-            RotationItem { key: k, rotated }
+            let target = crate::secrets::patterns::rotation_target(&k);
+            RotationItem {
+                key: k,
+                rotated,
+                provider: target.as_ref().map(|t| t.provider.clone()),
+                console_url: target.map(|t| t.console_url),
+                source: Some(src.to_string()),
+            }
         })
         .collect();
     let rotate_step = (!rotation_keys.is_empty()).then(|| {
@@ -1131,6 +1172,183 @@ pub fn command() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Sanitize exported text so user profile paths become `%USERPROFILE%\...` and
+/// usernames / machine names do not leak.
+fn sanitize_export_with_env(s: &str, profile: Option<&str>, user: Option<&str>, host: Option<&str>) -> String {
+    let mut out = s.to_string();
+    fn replace_ci(haystack: &str, needle: &str, with: &str) -> String {
+        if needle.is_empty() {
+            return haystack.to_string();
+        }
+        let low_h = haystack.to_lowercase();
+        let low_n = needle.to_lowercase();
+        let mut res = String::with_capacity(haystack.len());
+        let mut start = 0usize;
+        while let Some(pos) = low_h[start..].find(&low_n) {
+            let abs = start + pos;
+            res.push_str(&haystack[start..abs]);
+            res.push_str(with);
+            start = abs + needle.len();
+        }
+        res.push_str(&haystack[start..]);
+        res
+    }
+
+    if let Some(p) = profile.filter(|x| x.len() >= 4) {
+        out = replace_ci(&out, p, "%USERPROFILE%");
+    }
+    if let Some(u) = user.filter(|x| x.len() >= 2) {
+        out = replace_ci(&out, u, "<user>");
+    }
+    if let Some(h) = host.filter(|x| x.len() >= 2) {
+        out = replace_ci(&out, h, "<host>");
+    }
+    out
+}
+
+fn sanitize_export(s: &str) -> String {
+    let profile = std::env::var("USERPROFILE").ok();
+    let user = std::env::var("USERNAME").ok();
+    let host = std::env::var("COMPUTERNAME").ok();
+    sanitize_export_with_env(s, profile.as_deref(), user.as_deref(), host.as_deref())
+}
+
+/// Format one incident as sanitized Markdown or JSON (never includes raw secret values,
+/// user names, machine names, or unredacted user profile paths).
+pub fn format_incident_report(inc: &Incident, format: &str) -> anyhow::Result<String> {
+    if format.eq_ignore_ascii_case("json") {
+        let raw = serde_json::to_string_pretty(inc)?;
+        return Ok(sanitize_export(&raw));
+    }
+    anyhow::ensure!(
+        format.eq_ignore_ascii_case("md") || format.eq_ignore_ascii_case("markdown"),
+        "unsupported format '{format}': expected md or json"
+    );
+
+    let mut md = String::new();
+    let _ = std::fmt::Write::write_fmt(
+        &mut md,
+        format_args!("# {} — {}\n\n", inc.id, inc.title),
+    );
+    let _ = std::fmt::Write::write_fmt(
+        &mut md,
+        format_args!(
+            "- **Severity:** {}\n- **Status:** {:?}\n- **Confidence:** {}%\n- **Opened:** {}\n",
+            inc.severity, inc.status, inc.confidence, inc.first
+        ),
+    );
+    if let Some(c) = &inc.contained_at {
+        let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- **Contained:** {c}\n"));
+    }
+    if let Some(r) = &inc.resolved_at {
+        let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- **Resolved:** {r}\n"));
+    }
+
+    md.push_str("\n## Summary\n\n");
+    md.push_str(&inc.summary);
+    md.push('\n');
+
+    md.push_str("\n## MITRE ATT&CK Techniques\n\n");
+    if inc.techniques.is_empty() {
+        md.push_str("_None mapped._\n");
+    } else {
+        for t in &inc.techniques {
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- `{}` — {}\n", t.id, t.name));
+        }
+    }
+
+    md.push_str("\n## Attack Path\n\n");
+    if inc.edges.is_empty() {
+        for n in &inc.nodes {
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- **{}** ({})\n", n.label, n.sub));
+        }
+    } else {
+        for e in &inc.edges {
+            let from = inc.nodes.iter().find(|n| n.id == e.from).map(|n| n.label.as_str()).unwrap_or(&e.from);
+            let to = inc.nodes.iter().find(|n| n.id == e.to).map(|n| n.label.as_str()).unwrap_or(&e.to);
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- `{from}` --{}--> `{to}`\n", e.label));
+        }
+    }
+
+    md.push_str("\n## Affected Assets\n\n");
+    if inc.assets.is_empty() {
+        md.push_str("_None recorded._\n");
+    } else {
+        md.push_str("| Asset | Kind | Risk | State | Location / Detail |\n|---|---|---|---|---|\n");
+        for a in &inc.assets {
+            let loc = a.path.as_deref().unwrap_or(a.sub.as_str());
+            let _ = std::fmt::Write::write_fmt(
+                &mut md,
+                format_args!("| {} | {} | {} | {} | `{}` |\n", a.name, a.kind, a.risk, a.state, loc.replace('|', "\\|")),
+            );
+        }
+    }
+
+    md.push_str("\n## Timeline\n\n");
+    for ev in &inc.alerts {
+        let _ = std::fmt::Write::write_fmt(
+            &mut md,
+            format_args!("- `{}` [{}] ({}) {}\n", ev.time, ev.severity, ev.source, ev.summary),
+        );
+    }
+
+    md.push_str("\n## Actions Taken\n\n");
+    if inc.responses.is_empty() {
+        md.push_str("_No containment actions logged yet._\n");
+    } else {
+        for r in &inc.responses {
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- `{}` ({}) {}\n", r.time, r.source, r.summary));
+        }
+    }
+
+    if let Some(rec) = &inc.recommendation {
+        md.push_str("\n## Recommendation\n\n");
+        let _ = std::fmt::Write::write_fmt(&mut md, format_args!("**{}** — {}\n\n", rec.title, rec.detail));
+        for s in &rec.steps {
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- {s}\n"));
+        }
+    }
+
+    if !inc.rotation_keys.is_empty() {
+        md.push_str("\n## Credential Rotation Checklist (Key Names Only)\n\n");
+        for k in &inc.rotation_keys {
+            let mark = if k.rotated { "x" } else { " " };
+            let _ = std::fmt::Write::write_fmt(&mut md, format_args!("- [{mark}] `{}`\n", k.key));
+        }
+    }
+
+    Ok(sanitize_export(&md))
+}
+
+pub fn export_report(id: &str, format: &str) -> anyhow::Result<String> {
+    let l = list();
+    let inc = l
+        .incidents
+        .iter()
+        .find(|i| i.id.eq_ignore_ascii_case(id.trim()))
+        .ok_or_else(|| anyhow::anyhow!("incident '{id}' not found"))?;
+    format_incident_report(inc, format)
+}
+
+/// Set of lowercase project names/substrings currently tied to an open secret-read incident.
+pub fn open_secret_incident_targets() -> Vec<String> {
+    list()
+        .incidents
+        .into_iter()
+        .filter(|i| i.status == Status::Open)
+        .filter(|i| {
+            i.sources.iter().any(|s| s == "secrets")
+                || i.alerts.iter().any(|a| a.kind == "secret-read")
+        })
+        .flat_map(|i| {
+            i.assets
+                .into_iter()
+                .filter(|a| a.kind == "secret")
+                .map(|a| format!("{} {} {}", a.name, a.sub, a.path.unwrap_or_default()).to_lowercase())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1214,5 +1432,52 @@ mod tests {
         assert!(steps.iter().any(|s| s.starts_with("Rotate: AWS_SECRET_ACCESS_KEY, STRIPE_KEY")));
         assert_eq!(inc.rotation_keys.len(), 2);
         assert!(!inc.rotation_keys[0].rotated);
+    }
+
+    #[test]
+    fn markdown_export_has_title_mitre_and_no_profile_or_secret() {
+        let evs = [
+            ev(
+                0,
+                "tripwire",
+                Severity::Critical,
+                EventMeta {
+                    kind: Some("cred-read".into()),
+                    process: Some("stealer.exe".into()),
+                    path: Some(r"C:\Users\AliceDev\AppData\Local\Temp\stealer.exe".into()),
+                    pid: Some(4242),
+                    target: Some(".env".into()),
+                    keys: vec!["STRIPE_SECRET_KEY".into()],
+                    ..Default::default()
+                },
+            ),
+            ev(
+                1,
+                "network",
+                Severity::Critical,
+                EventMeta {
+                    kind: Some("network".into()),
+                    process: Some("stealer.exe".into()),
+                    remote_ip: Some("149.154.167.220".into()),
+                    domain: Some("api.telegram.org".into()),
+                    port: Some(443),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let refs: Vec<&Ev> = evs.iter().collect();
+        let inc = build("p:alice", &refs, &[], None);
+        let raw_md = format_incident_report(&inc, "md").unwrap();
+        let clean = sanitize_export_with_env(
+            &raw_md,
+            Some(r"C:\Users\AliceDev"),
+            Some("AliceDev"),
+            Some("WORKSTATION-99"),
+        );
+        assert!(clean.contains(&inc.title));
+        assert!(clean.contains("T1555.003") || clean.contains("T1567"));
+        assert!(clean.contains("%USERPROFILE%"));
+        assert!(!clean.contains("AliceDev"), "username leaked into report: {clean}");
+        assert!(!clean.contains("sk_live_"));
     }
 }

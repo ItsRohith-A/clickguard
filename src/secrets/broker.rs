@@ -30,6 +30,8 @@ pub struct BrokerRequest {
     pub args_hash: String,
     pub key_count: usize,
     pub only: Option<Vec<String>>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -534,7 +536,15 @@ fn process_request(client_pid: u32, req: BrokerRequest) -> BrokerResponse {
             }
         }
     };
-    let entries = crate::secrets::run::filter_entries(payload.entries, req.only.as_deref());
+    let prof = match payload.profile(req.profile.as_deref()) {
+        Ok(p) => p,
+        Err(e) => {
+            return BrokerResponse::Fallback {
+                reason: e.to_string(),
+            }
+        }
+    };
+    let entries = crate::secrets::run::filter_entries(prof.entries.clone(), req.only.as_deref());
     touch_last_used(&mut vf);
 
     BrokerResponse::Allowed {

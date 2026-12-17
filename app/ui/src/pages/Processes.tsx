@@ -433,6 +433,7 @@ function ProcessDrawer({ p, onClose }: { p: ProcEntry | null; onClose: () => voi
           <Code>{p.path || "(no path — protected or kernel process)"}</Code>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted-foreground">
             <SigCell p={p} />
+            {p.first_seen_label ? <span>First seen: {p.first_seen_label}</span> : null}
             {p.user_folder ? <span className="text-sev-medium">User-writable folder</span> : null}
             {p.system ? <span>Windows folder</span> : null}
           </div>

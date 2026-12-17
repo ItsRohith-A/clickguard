@@ -21,17 +21,16 @@ type Size = "sm" | "md" | "lg";
 
 const variants: Record<Variant, string> = {
   primary:
-    "bg-brand text-primary-foreground font-semibold shadow-[0_6px_20px_-8px] shadow-primary/60 hover:brightness-110 active:scale-[0.98]",
+    "btn-raised border border-border-strong text-foreground font-semibold hover:border-primary/45 active:scale-[0.98] [&>svg]:text-primary",
   subtle: "bg-fg/[0.06] text-foreground border border-fg/[0.08] hover:bg-fg/[0.1] active:scale-[0.98]",
   ghost: "text-muted-foreground hover:bg-fg/[0.07] hover:text-foreground active:scale-[0.97]",
-  danger:
-    "bg-danger text-danger-foreground font-semibold shadow-[0_6px_20px_-8px] shadow-danger/60 hover:brightness-110 active:scale-[0.98]",
+  danger: "bg-danger text-danger-foreground font-semibold hover:brightness-110 active:scale-[0.98]",
   outline: "border border-border-strong text-foreground hover:bg-fg/[0.05] active:scale-[0.98]",
 };
 const sizes: Record<Size, string> = {
   sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-lg",
-  md: "h-9 px-3.5 text-[13px] gap-2 rounded-[10px]",
-  lg: "h-11 px-5 text-[14px] gap-2 rounded-xl",
+  md: "h-8 px-3 text-[12.5px] gap-1.5 rounded-lg",
+  lg: "h-10 px-4 text-[13.5px] gap-2 rounded-[10px]",
 };
 
 export function Button({
@@ -58,7 +57,7 @@ export function Button({
       )}
       {...props}
     >
-      {busy ? <Loader2 className="size-4 animate-spin" aria-hidden /> : Icon ? <Icon className="size-4" aria-hidden /> : null}
+      {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : Icon ? <Icon className="size-3.5" aria-hidden /> : null}
       {children}
     </button>
   );
@@ -145,21 +144,27 @@ export function Panel({
   return (
     <section className={cx("glass flex min-w-0 flex-col", className)}>
       {title || actions ? (
-        <header className="flex items-center gap-3 px-5 pt-4 pb-3">
-          {Icon ? (
-            <span className="grid size-8 place-items-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20">
-              <Icon className="size-4" aria-hidden />
-            </span>
-          ) : null}
+        <header className="flex min-h-[60px] items-center gap-3 px-5 pt-4 pb-3">
+          {Icon ? <IconChip icon={Icon} /> : null}
           <div className="min-w-0 flex-1">
-            {eyebrow ? <div className="eyebrow">{eyebrow}</div> : null}
-            {title ? <h2 className="truncate text-[14px] font-semibold tracking-tight">{title}</h2> : null}
+            {/* `eyebrow` names the section; `title` then reads as its current state underneath. */}
+            <h2 className="truncate text-[14px] font-semibold tracking-tight">{eyebrow ?? title}</h2>
+            {eyebrow && title ? <div className="truncate text-[11.5px] text-muted-foreground">{title}</div> : null}
           </div>
           {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
         </header>
       ) : null}
       <div className={cx("min-h-0 flex-1 px-5 pb-5", !(title || actions) && "pt-5", bodyClassName)}>{children}</div>
     </section>
+  );
+}
+
+/** Small neutral square holding an icon (module / section marker). */
+export function IconChip({ icon: Icon, className }: { icon: LucideIcon; className?: string }) {
+  return (
+    <span className={cx("grid size-7 shrink-0 place-items-center rounded-md border border-border bg-fg/[0.04] text-muted-foreground", className)}>
+      <Icon className="size-3.5" aria-hidden />
+    </span>
   );
 }
 
@@ -259,18 +264,18 @@ export function StatTile({
   onClick?: () => void;
 }) {
   const toneCls = {
-    primary: "text-primary bg-primary/10 ring-primary/20",
-    critical: "text-sev-critical bg-sev-critical/10 ring-sev-critical/25",
-    high: "text-sev-high bg-sev-high/10 ring-sev-high/25",
-    ok: "text-ok bg-ok/10 ring-ok/20",
-    violet: "text-brand-2 bg-brand-2/10 ring-brand-2/20",
+    primary: "text-primary",
+    critical: "text-sev-critical",
+    high: "text-sev-high",
+    ok: "text-ok",
+    violet: "text-info",
   }[tone];
   const sparkCls = {
     primary: "text-primary",
     critical: "text-sev-critical",
     high: "text-sev-high",
     ok: "text-ok",
-    violet: "text-brand-2",
+    violet: "text-info",
   }[tone];
   const Comp = onClick ? "button" : "div";
   return (
@@ -283,12 +288,12 @@ export function StatTile({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="eyebrow">{label}</span>
-        <span className={cx("grid size-7 place-items-center rounded-lg ring-1", toneCls)}>
+        <span className="truncate text-[12px] font-medium text-muted-foreground">{label}</span>
+        <span className={cx("grid size-7 shrink-0 place-items-center rounded-md border border-border bg-fg/[0.04]", toneCls)}>
           <Icon className="size-3.5" aria-hidden />
         </span>
       </div>
-      <div className="tabular text-[26px] leading-none font-bold tracking-tight">{value}</div>
+      <div className="tabular text-[24px] leading-none font-bold tracking-tight">{value}</div>
       {sub ? <div className="truncate text-[12px] text-muted-foreground">{sub}</div> : null}
       {spark ? <Sparkline values={spark} className={cx("-mx-1 -mb-1 opacity-80", sparkCls)} label={`${label} trend`} /> : null}
     </Comp>
@@ -325,6 +330,92 @@ export function RingGauge({ value, size = 168, stroke = 12, children }: { value:
         />
       </svg>
       <div className="absolute inset-0 grid place-items-center">{children}</div>
+    </div>
+  );
+}
+
+/** Exon-style double-concentric segmented radial health gauge. */
+export function SegmentedArcGauge({
+  value,
+  segments = 22,
+  children,
+}: {
+  value: number;
+  segments?: number;
+  children?: ReactNode;
+}) {
+  const v = Math.max(0, Math.min(100, value));
+  const activeCount = Math.round((v / 100) * segments);
+  const startDeg = -84;
+  const endDeg = 84;
+  const step = segments > 1 ? (endDeg - startDeg) / (segments - 1) : 0;
+
+  return (
+    <div className="relative mx-auto flex h-[176px] w-[300px] flex-col items-center justify-center">
+      <svg width="300" height="176" viewBox="0 0 300 176" aria-hidden>
+        <g transform="translate(150, 142)">
+          {Array.from({ length: segments }).map((_, i) => {
+            const angle = startDeg + i * step;
+            const on = i < activeCount;
+            const fill = on
+              ? v >= 70
+                ? i > segments * 0.2 && i < segments * 0.65
+                  ? "var(--brand-2)"
+                  : "var(--primary)"
+                : v >= 40
+                  ? "var(--sev-medium)"
+                  : "var(--sev-critical)"
+              : "currentColor";
+            return (
+              <g key={i} transform={`rotate(${angle.toFixed(1)})`}>
+                <rect
+                  x="-4.5"
+                  y="-124"
+                  width="9"
+                  height="21"
+                  rx="4.2"
+                  fill={fill}
+                  className={on ? "transition-colors duration-300" : "text-fg/[0.08]"}
+                  style={on ? { filter: "drop-shadow(0 0 6px color-mix(in oklab, var(--primary) 35%, transparent))" } : undefined}
+                />
+                <rect
+                  x="-3.5"
+                  y="-98"
+                  width="7"
+                  height="15"
+                  rx="3.2"
+                  fill={fill}
+                  fillOpacity={on ? 0.78 : 1}
+                  className={on ? "transition-colors duration-300" : "text-fg/[0.05]"}
+                />
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+      <div className="pointer-events-none absolute inset-x-0 bottom-7 flex flex-col items-center justify-center">{children}</div>
+      <div className="pointer-events-none absolute inset-x-10 bottom-1.5 flex justify-between font-mono text-[11px] text-muted-foreground">
+        <span>0</span>
+        <span>100</span>
+      </div>
+    </div>
+  );
+}
+
+/** 10-bar vertical segmented trust/security meter matching the Exon workloads table. */
+export function SegScoreMeter({ score }: { score: number }) {
+  const v = Math.max(0, Math.min(100, Math.round(score)));
+  const bars = 10;
+  const filled = Math.round((v / 100) * bars);
+  const color = v >= 75 ? "bg-ok" : v >= 45 ? "bg-sev-medium" : "bg-sev-critical";
+  return (
+    <div className="inline-flex items-center gap-2">
+      <div className="inline-flex gap-[2.5px]" aria-hidden>
+        {Array.from({ length: bars }).map((_, i) => (
+          <span key={i} className={cx("h-3 w-[3px] rounded-full", i < filled ? color : "bg-fg/[0.12]")} />
+        ))}
+      </div>
+      <span className="tabular font-mono text-[12px] font-semibold text-foreground">{v}%</span>
     </div>
   );
 }
@@ -387,7 +478,7 @@ export function Segmented<T extends string>({
   label: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 rounded-[10px] border border-border bg-fg/[0.03] p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 gap-0.5 rounded-lg border border-border bg-fg/[0.03] p-0.5">
       {options.map((o) => (
         <button
           key={o.value}
@@ -396,13 +487,13 @@ export function Segmented<T extends string>({
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium transition-colors duration-150",
-            value === o.value ? "bg-card text-foreground shadow-sm ring-1 ring-border-strong" : "text-muted-foreground hover:text-foreground",
+            "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors duration-150",
+            value === o.value ? "bg-fg/[0.1] text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >
           {o.label}
           {o.count !== undefined ? (
-            <span className={cx("tabular rounded px-1 text-[10.5px]", value === o.value ? "bg-primary/15 text-primary" : "bg-fg/[0.07]")}>
+            <span className={cx("tabular font-mono text-[10.5px]", value === o.value ? "text-foreground/70" : "text-muted-foreground/70")}>
               {o.count}
             </span>
           ) : null}
@@ -433,7 +524,7 @@ export function ProgressBar({ value, indeterminate }: { value?: number; indeterm
 export function Empty({ icon: Icon, title, body, action }: { icon: LucideIcon; title: string; body?: ReactNode; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-      <span className="grid size-12 place-items-center rounded-2xl bg-fg/[0.05] text-muted-foreground ring-1 ring-border">
+      <span className="grid size-10 place-items-center rounded-lg border border-border bg-fg/[0.04] text-muted-foreground">
         <Icon className="size-5" aria-hidden />
       </span>
       <div>

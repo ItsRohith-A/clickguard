@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { api, errText, isAdminError } from "./ipc";
 import type { AclInfo, CleanReport, GuardConfig, IncidentList, ProcScan, ScanResult, SecretScan, Status, UnlockState, VaultProject } from "./types";
 
-export type Page = "incidents" | "overview" | "processes" | "network" | "secrets" | "scan" | "protection" | "activity" | "tools";
+export type Page = "overview" | "incidents" | "processes" | "network" | "secrets" | "persistence" | "scan" | "protection" | "activity" | "tools" | "settings";
 
 export interface Toast {
   id: number;
@@ -40,6 +40,9 @@ interface AppStore {
   /** Slide-in theme panel. */
   themePanelOpen: boolean;
   setThemePanelOpen: (open: boolean) => void;
+  /** First-run onboarding wizard modal. */
+  wizardOpen: boolean;
+  setWizardOpen: (open: boolean) => void;
 
   status: Status | null;
   statusError: string | null;
@@ -75,6 +78,9 @@ interface AppStore {
   procScanning: boolean;
   scanProcesses: () => Promise<void>;
 
+  senseRunning: boolean;
+  runSense: () => Promise<void>;
+
   secretsScan: SecretScan | null;
   secretsScanning: boolean;
   scanSecrets: () => Promise<void>;
@@ -85,6 +91,8 @@ interface AppStore {
   refreshVaultProjects: () => Promise<void>;
   setVaultUnlockState: (v: UnlockState) => void;
   lockVault: () => Promise<void>;
+  editVaultTarget: { projectId: string; key: string } | null;
+  setEditVaultTarget: (t: { projectId: string; key: string } | null) => void;
 
   scan: ScanResult | null;
   scanning: boolean;
@@ -99,12 +107,12 @@ interface AppStore {
   setDefenderStopRequested: (v: boolean) => void;
 }
 
-const PAGES: Page[] = ["incidents", "overview", "processes", "network", "secrets", "scan", "protection", "activity", "tools"];
+const PAGES: Page[] = ["overview", "incidents", "processes", "network", "secrets", "persistence", "scan", "protection", "activity", "tools", "settings"];
 
 /** `?page=processes` opens on that page (deep link; also used for UI previews). */
 function initialPage(): Page {
   const p = new URLSearchParams(window.location.search).get("page");
-  return PAGES.includes(p as Page) ? (p as Page) : "incidents";
+  return PAGES.includes(p as Page) ? (p as Page) : "overview";
 }
 
 let toastId = 0;
@@ -132,6 +140,8 @@ export const useApp = create<AppStore>((set, get) => ({
   },
   themePanelOpen: false,
   setThemePanelOpen: (themePanelOpen) => set({ themePanelOpen, paletteOpen: false }),
+  wizardOpen: false,
+  setWizardOpen: (wizardOpen) => set({ wizardOpen }),
 
   status: null,
   statusError: null,
@@ -247,6 +257,38 @@ export const useApp = create<AppStore>((set, get) => ({
     }
   },
 
+  senseRunning: false,
+  runSense: async () => {
+    if (get().senseRunning) return;
+    const prevOpen = get().incidents?.summary.open ?? 0;
+    set({ senseRunning: true });
+    try {
+      const res = await api.senseRun();
+      const secs = (res.duration_ms / 1000).toFixed(1);
+      const sel = get().selectedIncident;
+      const keep = sel && res.incidents.incidents.some((i) => i.id === sel);
+      set({
+        procScan: res.procs,
+        secretsScan: res.secrets,
+        incidents: res.incidents,
+        selectedIncident: keep ? sel : (res.incidents.incidents[0]?.id ?? null),
+      });
+      await get().refreshVaultProjects();
+      const newCount = Math.max(0, res.incidents.summary.open - prevOpen);
+      get().toast({
+        kind: newCount > 0 ? "warn" : "ok",
+        title: `Sense: ${res.new_findings} finding(s), ${newCount} new incident(s) · ${secs} s`,
+      });
+      if (newCount > 0) {
+        get().setPage("incidents");
+      }
+    } catch (err) {
+      get().fail("Sense scan failed", err);
+    } finally {
+      set({ senseRunning: false });
+    }
+  },
+
   secretsScan: null,
   secretsScanning: false,
   scanSecrets: async () => {
@@ -307,6 +349,8 @@ export const useApp = create<AppStore>((set, get) => ({
       get().fail("Could not lock vault", err);
     }
   },
+  editVaultTarget: null,
+  setEditVaultTarget: (editVaultTarget) => set({ editVaultTarget }),
 
   scan: null,
   scanning: false,

@@ -25,7 +25,7 @@ export function ThemePicker({ columns }: { columns: 1 | 3 }) {
 
   return (
     <div className={cx("flex", columns === 1 ? "flex-col-reverse gap-5" : "flex-col gap-4")}>
-      <div role="radiogroup" aria-label="Colour theme" className={cx("grid grid-cols-1 gap-2.5", columns === 3 && "sm:grid-cols-3")}>
+      <div role="radiogroup" aria-label="Colour theme" className={cx("grid grid-cols-1 gap-2.5", columns === 3 && "sm:grid-cols-2 lg:grid-cols-4")}>
         {THEMES.map((t) => {
           const active = t.id === themeId;
           return (

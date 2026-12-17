@@ -150,6 +150,47 @@ pub fn import_env(
     enforce_scan_set: bool,
     cache_unlock: bool,
 ) -> anyhow::Result<ImportResult> {
+    import_env_profile(
+        path,
+        None,
+        mode,
+        passphrase,
+        default_prefer,
+        resolutions,
+        enforce_scan_set,
+        cache_unlock,
+    )
+}
+
+/// Infer a profile name from a `.env*` filename (`.env` -> `"default"`, `.env.production` -> `"production"`).
+pub fn profile_from_filename(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    if lower == ".env" || lower.is_empty() {
+        "default".into()
+    } else if let Some(rest) = lower.strip_prefix(".env.") {
+        if rest.is_empty() || rest == "default" {
+            "default".into()
+        } else {
+            rest.to_string()
+        }
+    } else {
+        "default".into()
+    }
+}
+
+/// Import a `.env*` file into a named profile (`profile: None` infers from filename),
+/// creating/merging the per-project vault, updating `.gitignore`, writing `.clickguard.json`, and stubbing.
+#[allow(clippy::too_many_arguments)]
+pub fn import_env_profile(
+    path: &Path,
+    profile: Option<&str>,
+    mode: VaultMode,
+    passphrase: Option<Zeroizing<String>>,
+    default_prefer: Option<ConflictPrefer>,
+    resolutions: Option<HashMap<String, ConflictPrefer>>,
+    enforce_scan_set: bool,
+    cache_unlock: bool,
+) -> anyhow::Result<ImportResult> {
     anyhow::ensure!(path.is_file(), "file not found: {}", path.display());
     anyhow::ensure!(
         is_allowed_import_name(path),
@@ -196,6 +237,8 @@ pub fn import_env(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| ".env".into());
+    let inferred_prof = profile_from_filename(&source_name);
+    let target_profile = VaultPayload::normalize_profile(Some(profile.unwrap_or(&inferred_prof)));
 
     let existing_id = read_project_marker(&project_root);
     let mut merged = false;
@@ -212,12 +255,16 @@ pub fn import_env(
         };
         let mut payload = decrypt_with_key(&vf, &data_key)?;
 
-        // Check for conflicting keys (same key, different value).
-        let existing_map: HashMap<String, String> = payload
-            .entries
-            .iter()
-            .map(|e| (e.key.clone(), e.value.to_string()))
-            .collect();
+        let existing_profile_opt = payload.profiles.get(&target_profile).cloned();
+        let existing_map: HashMap<String, String> = existing_profile_opt
+            .as_ref()
+            .map(|p| {
+                p.entries
+                    .iter()
+                    .map(|e| (e.key.clone(), e.value.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut conflicts = Vec::new();
         for entry in &doc.entries {
             if let Some(old_val) = existing_map.get(&entry.key) {
@@ -245,7 +292,13 @@ pub fn import_env(
             });
         }
 
-        let mut merged_doc = DotenvDoc::from_parts(payload.entries, payload.layout);
+        let prof_ref = payload.profile_mut(Some(&target_profile), &source_name);
+        let mut merged_doc = if existing_profile_opt.is_some() {
+            DotenvDoc::from_parts(std::mem::take(&mut prof_ref.entries), prof_ref.layout.clone())
+        } else {
+            prof_ref.source_name = source_name.clone();
+            DotenvDoc::from_parts(Vec::new(), doc.layout.clone())
+        };
         for entry in &doc.entries {
             let prefer = resolutions
                 .as_ref()
@@ -259,8 +312,11 @@ pub fn import_env(
         }
         key_names = merged_doc.entries.iter().map(|e| e.key.clone()).collect();
         final_key_count = merged_doc.entries.len();
-        payload.entries = merged_doc.entries;
-        payload.layout = merged_doc.layout;
+        prof_ref.entries = merged_doc.entries;
+        prof_ref.layout = merged_doc.layout;
+        if prof_ref.source_name.is_empty() {
+            prof_ref.source_name = source_name.clone();
+        }
         encrypt_and_save(vf, &data_key, &payload)?;
         project_id = eid;
         if cache_unlock {
@@ -269,11 +325,16 @@ pub fn import_env(
     } else {
         key_names = doc.entries.iter().map(|e| e.key.clone()).collect();
         final_key_count = doc.entries.len();
-        let payload = VaultPayload {
-            entries: doc.entries,
-            layout: doc.layout,
-            source_name,
-        };
+        let mut profiles = std::collections::BTreeMap::new();
+        profiles.insert(
+            target_profile.clone(),
+            crate::secrets::vault::VaultProfile {
+                entries: doc.entries,
+                layout: doc.layout,
+                source_name,
+            },
+        );
+        let payload = VaultPayload { v: 2, profiles };
         let (vf, data_key) = create_vault(
             project_name.clone(),
             project_root.display().to_string(),
@@ -341,6 +402,16 @@ pub fn restore_project(
     passphrase: Option<Zeroizing<String>>,
     delete_vault: bool,
 ) -> anyhow::Result<PathBuf> {
+    restore_project_profile(project_id, None, passphrase, delete_vault)
+}
+
+/// Restore the encrypted vault profile's original plaintext `.env*` bytes byte-for-byte.
+pub fn restore_project_profile(
+    project_id: Option<&str>,
+    profile: Option<&str>,
+    passphrase: Option<Zeroizing<String>>,
+    delete_vault: bool,
+) -> anyhow::Result<PathBuf> {
     let pid = match project_id {
         Some(id) if !id.trim().is_empty() => id.trim().to_string(),
         _ => {
@@ -363,14 +434,15 @@ pub fn restore_project(
     };
 
     let payload = decrypt_with_key(&vf, &data_key)?;
-    let key_names: Vec<String> = payload.entries.iter().map(|e| e.key.clone()).collect();
-    let source_name = if payload.source_name.is_empty() {
+    let prof = payload.profile(profile)?;
+    let key_names: Vec<String> = prof.entries.iter().map(|e| e.key.clone()).collect();
+    let source_name = if prof.source_name.is_empty() {
         ".env".to_string()
     } else {
-        payload.source_name.clone()
+        prof.source_name.clone()
     };
     let dest = Path::new(&vf.root).join(&source_name);
-    let doc = DotenvDoc::from_parts(payload.entries, payload.layout);
+    let doc = DotenvDoc::from_parts(prof.entries.clone(), prof.layout.clone());
     let serialized = doc.serialize();
 
     vault::atomic_write(&dest, serialized.as_bytes())?;

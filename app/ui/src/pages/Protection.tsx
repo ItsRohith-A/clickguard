@@ -1,11 +1,11 @@
-import { CheckCircle2, Fingerprint, KeyRound, type LucideIcon, MinusCircle, Power, ScrollText, ShieldHalf, SquareTerminal, XCircle, Zap } from "lucide-react";
+import { CheckCircle2, ExternalLink, FileWarning, Fingerprint, Globe2, KeyRound, type LucideIcon, MinusCircle, Power, RefreshCw, ScrollText, ShieldHalf, SquareTerminal, XCircle, Zap } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { Banner, Button, Panel, Switch } from "../components/ui";
+import { Banner, Button, Panel, SevBadge, Switch } from "../components/ui";
 import { api } from "../lib/ipc";
 import { cx } from "../lib/format";
 import { useApp } from "../lib/store";
-import type { GuardConfig, HardenStep, TripwireInfo, WatchStatus } from "../lib/types";
+import type { BrowserScanResult, GuardConfig, HardenStep, TripwireInfo, WatchStatus } from "../lib/types";
 
 export function Protection() {
   const status = useApp((s) => s.status);
@@ -17,13 +17,26 @@ export function Protection() {
 
   const [trip, setTrip] = useState<TripwireInfo | null>(null);
   const [watch, setWatch] = useState<WatchStatus | null>(null);
+  const [extScan, setExtScan] = useState<BrowserScanResult | null>(null);
+  const [extBusy, setExtBusy] = useState(false);
   const [tripBusy, setTripBusy] = useState(false);
+  const [canaryBusy, setCanaryBusy] = useState(false);
   const [steps, setSteps] = useState<HardenStep[] | null>(null);
   const [hardenBusy, setHardenBusy] = useState<string | null>(null);
+
+  const scanExtensions = useCallback(() => {
+    setExtBusy(true);
+    api
+      .browserExtensionsScan()
+      .then(setExtScan)
+      .catch((err) => fail("Browser extension scan failed", err))
+      .finally(() => setExtBusy(false));
+  }, [fail]);
 
   const loadTrip = useCallback(() => {
     api.tripwireStatus().then(setTrip).catch(() => {});
     api.secretsWatchStatus().then(setWatch).catch(() => {});
+    api.browserExtensionsScan().then(setExtScan).catch(() => {});
   }, []);
   useEffect(() => loadTrip(), [loadTrip]);
 
@@ -62,6 +75,19 @@ export function Protection() {
     }
   };
 
+  const setCanaryLayer = async (on: boolean) => {
+    setCanaryBusy(true);
+    try {
+      await api.canarySet(on);
+      await setGuard({ canary: on });
+      toast({ kind: on ? "ok" : "info", title: on ? "Ransomware canaries armed" : "Ransomware canaries turned off" });
+    } catch (err) {
+      fail("Could not toggle ransomware canaries", err);
+    } finally {
+      setCanaryBusy(false);
+    }
+  };
+
   const harden = async (key: "run" | "log" | "auto", apply: boolean) => {
     if (key === "run" && apply) {
       const ok = await confirm({
@@ -95,19 +121,24 @@ export function Protection() {
 
   return (
     <div className="grid grid-cols-12 gap-5">
-      <Panel className="col-span-12 xl:col-span-7" eyebrow="Real-time" title="Protection layers" icon={ShieldHalf}>
+      <Panel className="col-span-12 xl:col-span-7" eyebrow="Protection layers" title="Real-time guards on every program you run" icon={ShieldHalf}>
         <ul className="flex flex-col divide-y divide-border">
           {guardRows.map((r) => {
-            const on = g[r.key];
+            const on = Boolean(g[r.key]);
             const disabled = !!r.admin && !isAdmin;
             return (
               <li key={r.key} className="flex items-center gap-4 py-3.5">
-                <span className={cx("grid size-9 shrink-0 place-items-center rounded-xl ring-1", on ? "bg-primary/12 text-primary ring-primary/25" : "bg-fg/[0.05] text-muted-foreground ring-border")}>
-                  <r.icon className="size-[18px]" aria-hidden />
+                <span className={cx("grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-fg/[0.04]", on ? "text-primary" : "text-muted-foreground")}>
+                  <r.icon className="size-4" aria-hidden />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 text-[13.5px] font-semibold">
                     {r.title}
+                    {r.key === "process" ? (
+                      <span className="rounded bg-fg/[0.06] px-1.5 py-px font-mono text-[9.5px] tracking-wider text-muted-foreground uppercase">
+                        {status.proc_etw ? "Kernel ETW" : "300ms Poll"}
+                      </span>
+                    ) : null}
                     {r.admin ? <span className="rounded bg-fg/[0.06] px-1.5 py-px font-mono text-[9.5px] tracking-wider text-muted-foreground uppercase">Admin</span> : null}
                   </div>
                   <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">{r.desc}</p>
@@ -119,11 +150,38 @@ export function Protection() {
           <li className="flex items-center gap-4 py-3.5">
             <span
               className={cx(
-                "grid size-9 shrink-0 place-items-center rounded-xl ring-1",
-                tripArmed && g.tripwire ? "bg-primary/12 text-primary ring-primary/25" : "bg-fg/[0.05] text-muted-foreground ring-border",
+                "grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-fg/[0.04]",
+                status.canary?.enabled && g.canary !== false ? "text-primary" : "text-muted-foreground",
               )}
             >
-              <KeyRound className="size-[18px]" aria-hidden />
+              <FileWarning className="size-4" aria-hidden />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                Ransomware canaries & burst watch
+                <span className="rounded bg-fg/[0.06] px-1.5 py-px font-mono text-[9.5px] tracking-wider text-muted-foreground uppercase">
+                  {status.canary?.count ?? 0} decoys
+                </span>
+              </div>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                Plants hidden decoy files in Documents, Desktop and Pictures and detects rapid high-entropy writes (&gt; 20 files in 10s).
+              </p>
+            </div>
+            <Switch
+              checked={Boolean(status.canary?.enabled && g.canary !== false)}
+              onChange={(v) => void setCanaryLayer(v)}
+              label="Ransomware canaries"
+              disabled={canaryBusy}
+            />
+          </li>
+          <li className="flex items-center gap-4 py-3.5">
+            <span
+              className={cx(
+                "grid size-8 shrink-0 place-items-center rounded-lg border border-border bg-fg/[0.04]",
+                tripArmed && g.tripwire ? "text-primary" : "text-muted-foreground",
+              )}
+            >
+              <KeyRound className="size-4" aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-[13.5px] font-semibold">
@@ -239,6 +297,66 @@ export function Protection() {
         >
           Accept current state
         </Button>
+      </Panel>
+
+      <Panel
+        className="col-span-12"
+        eyebrow="Cookie & session defense"
+        title="Browser extensions watch"
+        icon={Globe2}
+        actions={
+          <Button size="sm" variant="outline" icon={RefreshCw} busy={extBusy} onClick={() => scanExtensions()}>
+            Scan extensions
+          </Button>
+        }
+      >
+        <p className="text-[12px] text-muted-foreground">
+          Read-only check across Chrome, Edge, Brave, Vivaldi and Firefox for sideloaded extensions or extensions combining{" "}
+          <span className="font-mono">cookies</span>/<span className="font-mono">debugger</span> with broad host access.
+        </p>
+        {extScan ? (
+          <div className="mt-3 overflow-x-auto rounded-xl border border-border">
+            {extScan.extensions.length === 0 ? (
+              <div className="px-4 py-3 text-[12px] text-muted-foreground">No installed browser extensions found on this profile.</div>
+            ) : (
+              <table className="w-full text-left text-[12px]">
+                <thead className="border-b border-border bg-fg/[0.03] text-[10.5px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Risk</th>
+                    <th className="px-3 py-2">Browser</th>
+                    <th className="px-3 py-2">Extension</th>
+                    <th className="px-3 py-2">Permissions / Reason</th>
+                    <th className="px-3 py-2 text-right">Manage</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {extScan.extensions.slice(0, 20).map((ext) => (
+                    <tr key={`${ext.browser}-${ext.profile}-${ext.id}`}>
+                      <td className="px-3 py-2 whitespace-nowrap"><SevBadge severity={ext.risk} /></td>
+                      <td className="px-3 py-2 whitespace-nowrap">{ext.browser} ({ext.profile})</td>
+                      <td className="px-3 py-2 font-semibold">
+                        {ext.name} <span className="font-mono text-[10.5px] font-normal text-muted-foreground">v{ext.version}</span>
+                      </td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        {ext.reasons.length ? ext.reasons.join("; ") : "No risky cookie/host combinations"}
+                      </td>
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon={ExternalLink}
+                          onClick={() => api.browserExtensionsOpen(ext.browser).catch((err) => fail("Could not open browser extensions page", err))}
+                        >
+                          Extensions page
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ) : null}
       </Panel>
     </div>
   );

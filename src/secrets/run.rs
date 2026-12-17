@@ -270,6 +270,17 @@ pub fn run_command(
     mount: Option<PathBuf>,
     cmd_and_args: Vec<String>,
 ) -> anyhow::Result<i32> {
+    run_command_profile(project, None, only, mount, cmd_and_args)
+}
+
+/// Execute `clickguard run --profile <name>` and return the child exit code.
+pub fn run_command_profile(
+    project: Option<String>,
+    profile: Option<String>,
+    only: Option<Vec<String>>,
+    mount: Option<PathBuf>,
+    cmd_and_args: Vec<String>,
+) -> anyhow::Result<i32> {
     cleanup_stale_mounts();
     anyhow::ensure!(!cmd_and_args.is_empty(), "give a command after --, e.g. clickguard run -- npm run dev");
 
@@ -291,6 +302,7 @@ pub fn run_command(
         args_hash,
         key_count: only.as_ref().map(|v| v.len()).unwrap_or(vf.key_count),
         only: only.clone(),
+        profile: profile.clone(),
     };
 
     let selected = match crate::secrets::broker::request_secrets(&broker_req) {
@@ -304,7 +316,8 @@ pub fn run_command(
                 }
             };
             let payload = decrypt_with_key(&vf, &data_key)?;
-            filter_entries(payload.entries, only.as_deref())
+            let prof = payload.profile(profile.as_deref())?;
+            filter_entries(prof.entries.clone(), only.as_deref())
         }
         Err(e) => {
             eprintln!("Error: {e}");
@@ -372,11 +385,7 @@ mod tests {
         let secret_a = format!("{}SecretValueA123", "cg_run_");
         let secret_b = format!("{}SecretValueB456", "cg_run_");
         let doc = DotenvDoc::parse(&format!("DEMO_KEY={secret_a}\nOTHER_KEY={secret_b}\n"));
-        let payload = VaultPayload {
-            entries: doc.entries,
-            layout: doc.layout,
-            source_name: ".env".into(),
-        };
+        let payload = VaultPayload::single(doc.entries, doc.layout, ".env".into());
         let (vf, dk) = create_vault(
             "run-test".into(),
             proj.display().to_string(),
@@ -386,7 +395,7 @@ mod tests {
         )
         .unwrap();
         let dec = decrypt_with_key(&vf, &dk).unwrap();
-        let filtered = filter_entries(dec.entries, Some(&["DEMO_KEY".to_string()]));
+        let filtered = filter_entries(dec.profile(None).unwrap().entries.clone(), Some(&["DEMO_KEY".to_string()]));
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].key, "DEMO_KEY");
 

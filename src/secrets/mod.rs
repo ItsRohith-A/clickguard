@@ -11,5 +11,6 @@ pub mod dotenv;
 pub mod import;
 pub mod patterns;
 pub mod run;
+pub mod shell;
 pub mod vault;
 pub mod watch;
