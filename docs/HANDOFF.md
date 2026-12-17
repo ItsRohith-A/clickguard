@@ -417,7 +417,7 @@ clickguard run [--project <id>] [--only K1,K2] [--mount <file>] -- <cmd> [args..
   backdrop, glass, animations, the Tailwind token map) stays in `index.css`. Registry:
   `themes/index.ts` (`THEMES`, `DEFAULT_THEME`). `lib/theme.ts` sets `data-theme` + `.dark` on
   `<html>` and stores the choice (`clickguard.palette`, `clickguard.theme`). Picker: Tools >
-  Appearance, and "Theme: …" in Ctrl+K. Shipped: Exon (default), Sentra, Cyber, Midnight. Changing `DEFAULT_THEME` moves saved picks to the new default once (`clickguard.palette.default`). Add a theme:
+  Appearance, and "Theme: …" in Ctrl+K. Shipped: Stone (default: warm stone light, near-black dark, ink accents, pill controls), Exon, Sentra, Cyber, Midnight. Motion for every theme lives in `index.css` ("motion" section) and `lib/motion.ts` (`useReveal`, `useCountUp`, `useTick`). Changing `DEFAULT_THEME` moves saved picks to the new default once (`clickguard.palette.default`). Add a theme:
   copy `sentra.css`, rename the id, change values, add one import + one entry in `themes/index.ts`.
   Token list and rules: `app/ui/src/themes/README.md`. Components must use tokens, never raw hex.
   Dev preview: `?theme=<id>&mode=light|dark` (dev builds only).

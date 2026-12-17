@@ -5,6 +5,16 @@ released yet.
 
 ## Unreleased
 
+- **Stone theme (new default) and a motion system:** warm stone light mode and near-black dark
+  mode with ink accents, large soft cards, pill buttons and controls, an ink headline card on
+  the Dashboard, and the Outfit font. Every theme now has page reveals (cards rise in order),
+  start-up chrome entrance, counting numbers with change flashes, a sliding segmented thumb,
+  card lift on hover, and an alert bell that swings on new alerts. Reduced motion is respected.
+- Smoother motion: all animations now move only transform and opacity (no animated blur, shadow
+  or layout), and cards no longer use a backdrop blur, so reveals run at a steady 60 fps.
+- Light/dark and theme changes now grow as a circle from the button that was pressed.
+- Fixed: the `?theme=` dev preview was overwritten by the one-time default-theme migration.
+
 - **Review fixes (roadmap phases 1–4):**
   - Elevated process guard (ETW) checks new processes against the full process table again, so the Win+R ClickFix and malicious-parent rules fire and whole trees are stopped.
   - The PowerShell hook no longer defines wrapper functions (they broke `node -e`, `npm -v` and dropped `--` in every folder); it rewrites the typed line instead. Profiles in UTF-16 or other encodings are read correctly, backed up with a timestamp, and never overwritten when unreadable.

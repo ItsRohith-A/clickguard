@@ -113,7 +113,7 @@ export function Sidebar() {
   const g = status?.guard;
   const layers = g ? [g.clipboard, g.process, g.network, g.tripwire].filter(Boolean).length : 0;
 
-  const item = "group relative flex h-10 w-full cursor-pointer items-center rounded-lg transition-colors duration-150";
+  const item = "group relative flex h-10 w-full cursor-pointer items-center rounded-[var(--radius-ctl)] transition-[background-color,color,box-shadow] duration-300 ease-[var(--ease-out)]";
   const tooltip =
     "pointer-events-none absolute left-[calc(100%+12px)] z-50 rounded-lg border border-border bg-popover px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-foreground opacity-0 shadow-[var(--elev-2)] transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100";
 
@@ -138,7 +138,7 @@ export function Sidebar() {
       </div>
 
       <nav aria-label="Main" className={cx("flex flex-col gap-0.5", open ? "" : "w-11 items-center")}>
-        {NAV.map((n) => {
+        {NAV.map((n, idx) => {
           const active = page === n.id;
           const badge = badges[n.id] ?? 0;
           const isNetLive = n.id === "network" && (g?.running ?? false);
@@ -149,23 +149,25 @@ export function Sidebar() {
               onClick={() => setPage(n.id)}
               aria-current={active ? "page" : undefined}
               aria-label={badge ? `${n.label}, ${badge} need attention` : n.label}
+              style={{ "--i": idx } as React.CSSProperties}
               className={cx(
                 item,
+                "rail-in",
                 open ? "gap-2.5 px-2.5" : "justify-center",
-                active ? "bg-fg/[0.08] text-foreground ring-1 ring-fg/[0.07]" : "text-muted-foreground hover:bg-fg/[0.045] hover:text-foreground",
+                active ? "nav-active" : "text-muted-foreground hover:bg-fg/[0.05] hover:text-foreground",
               )}
             >
-              <n.icon className={cx("size-[17px] shrink-0", active ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+              <n.icon className={cx("size-[17px] shrink-0", active ? "text-current" : "text-muted-foreground")} aria-hidden />
               {open ? (
                 <>
-                  <span className={cx("flex-1 truncate text-left text-[13px]", active ? "font-semibold text-foreground" : "font-medium")}>{n.label}</span>
+                  <span className={cx("flex-1 truncate text-left text-[13px]", active ? "font-semibold" : "font-medium")}>{n.label}</span>
                   {isNetLive ? (
                     <span className="rounded-full bg-ok/15 px-2 py-0.5 text-[10px] font-semibold text-ok">Live</span>
                   ) : badge > 0 ? (
                     n.id === "incidents" ? (
                       <span className="size-2 rounded-full bg-sev-medium" title={`${badge} open`} aria-hidden />
                     ) : (
-                      <span className="tabular rounded-full bg-sev-medium/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-sev-medium">{badge}</span>
+                      <span className="nav-badge tabular rounded-full bg-sev-medium/15 px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-sev-medium">{badge}</span>
                     )
                   ) : null}
                 </>
@@ -192,7 +194,7 @@ export function Sidebar() {
           className={cx(
             item,
             open ? "gap-2.5 px-2.5" : "justify-center",
-            page === "settings" ? "bg-fg/[0.08] text-foreground ring-1 ring-fg/[0.07]" : "text-muted-foreground hover:bg-fg/[0.045] hover:text-foreground",
+            page === "settings" ? "nav-active" : "text-muted-foreground hover:bg-fg/[0.05] hover:text-foreground",
           )}
         >
           <Settings className="size-[17px] shrink-0" aria-hidden />
@@ -300,6 +302,14 @@ function NotificationBell() {
   );
   const unread = items.filter((a) => a.time > seenUntil).length;
 
+  // Swing the bell whenever the unread count goes up (not on first render).
+  const [swing, setSwing] = useState(0);
+  const lastUnread = useRef(unread);
+  useEffect(() => {
+    if (unread > lastUnread.current) setSwing((n) => n + 1);
+    lastUnread.current = unread;
+  }, [unread]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -324,10 +334,19 @@ function NotificationBell() {
           setOpen((o) => !o);
           if (!open) markSeen();
         }}
-        className="relative grid size-9 cursor-pointer place-items-center rounded-xl border border-border text-muted-foreground transition-colors hover:bg-fg/[0.06] hover:text-foreground"
+        style={{ "--i": 3 } as React.CSSProperties}
+        className="chrome-in relative grid size-8 cursor-pointer place-items-center rounded-[var(--radius-ctl)] border border-border bg-card text-muted-foreground transition-colors hover:bg-fg/[0.06] hover:text-foreground"
       >
-        <Bell className="size-4" aria-hidden />
-        {unread ? <span className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-sev-critical ring-2 ring-background" aria-hidden /> : null}
+        <Bell key={`bell-${swing}`} className={cx("size-4", swing > 0 && "bell-swing")} aria-hidden />
+        {unread ? (
+          <span
+            key={`badge-${unread}`}
+            className="badge-pop absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-sev-critical px-1 text-[9.5px] font-bold text-danger-foreground ring-2 ring-background"
+            aria-hidden
+          >
+            {unread > 9 ? "9+" : unread}
+          </span>
+        ) : null}
       </button>
       {open ? (
         <div className="rise-in absolute top-11 right-0 z-50 w-[380px] overflow-hidden rounded-2xl border border-border bg-popover shadow-[var(--elev-2)]">
@@ -392,7 +411,9 @@ export function TopBar() {
     <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
       <nav aria-label="Breadcrumb" className="flex min-w-[140px] flex-1 items-center gap-2 text-[14px] whitespace-nowrap">
         {nav ? <nav.icon className="size-4 text-muted-foreground" aria-hidden /> : null}
-        <span className={cx("shrink-0", showInc ? "text-muted-foreground" : "font-semibold")}>{nav?.label}</span>
+        <span key={nav?.label} className={cx("title-mask shrink-0", showInc ? "text-muted-foreground" : "font-semibold")}>
+          <span>{nav?.label}</span>
+        </span>
         {showInc ? (
           <>
             <ChevronRight className="size-3.5 text-muted-foreground" aria-hidden />
@@ -419,7 +440,8 @@ export function TopBar() {
       <button
         type="button"
         onClick={() => setPaletteOpen(true)}
-        className="hidden h-8 w-[220px] shrink cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-3 text-[12px] text-muted-foreground transition-colors hover:border-border-strong min-[1500px]:w-[280px] lg:flex"
+        style={{ "--i": 1 } as React.CSSProperties}
+        className="chrome-in hidden h-8 w-[220px] shrink cursor-pointer items-center gap-2 rounded-[var(--radius-ctl)] border border-border bg-card px-3 text-[12px] text-muted-foreground transition-colors hover:border-border-strong min-[1500px]:w-[280px] lg:flex"
       >
         <Search className="size-3.5" aria-hidden />
         <span className="flex-1 truncate text-left">Search anything…</span>
@@ -428,8 +450,10 @@ export function TopBar() {
 
       <Button
         size="sm"
-        variant="subtle"
+        variant="primary"
         icon={Sparkles}
+        className="chrome-in"
+        style={{ "--i": 2 } as React.CSSProperties}
         busy={senseRunning}
         onClick={() => void runSense()}
       >
@@ -440,7 +464,8 @@ export function TopBar() {
       <IconButton
         label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
         icon={theme === "dark" ? Sun : Moon}
-        className="size-8 rounded-lg border border-border bg-card"
+        className="chrome-in size-8 border border-border bg-card"
+        style={{ "--i": 4 } as React.CSSProperties}
         onClick={() => setThemePref(theme === "dark" ? "light" : "dark")}
       />
       {!isAdmin ? (
