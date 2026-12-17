@@ -130,14 +130,55 @@ pub fn install_cli_copy() -> anyhow::Result<std::path::PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let dst = dir.join("clickguard.exe");
     if src != dst {
-        if let Err(e) = std::fs::copy(&src, &dst) {
+        if let Err(e) = replace_busy_file(&dst, |d| std::fs::copy(&src, d).map(|_| ())) {
             if !dst.exists() {
                 return Err(e.into());
             }
-            eprintln!("[warn] could not update {} ({e}); is the guard running from there? Keeping existing copy.", dst.display());
+            eprintln!("[warn] could not update {} ({e}). Keeping existing copy.", dst.display());
         }
     }
     Ok(dst)
+}
+
+/// Write `dst` with `make`. When `dst` is busy (a running `clickguard run` keeps its exe open,
+/// so it can't be overwritten or deleted), rename it aside first: Windows allows renaming a
+/// running program, and the old process keeps running from the renamed file. Leftovers from
+/// earlier updates are removed once nothing uses them.
+fn replace_busy_file(
+    dst: &std::path::Path,
+    make: impl Fn(&std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    remove_stale_copies(dst);
+    match make(dst) {
+        Ok(()) => Ok(()),
+        Err(first) if dst.exists() => {
+            let stamp = chrono::Local::now().format("%Y%m%d%H%M%S");
+            let aside = dst.with_file_name(format!(
+                "{}.old-{stamp}-{}",
+                dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                std::process::id()
+            ));
+            std::fs::rename(dst, &aside).map_err(|_| first)?;
+            make(dst).inspect_err(|_| {
+                // Put the old copy back so the command keeps working.
+                let _ = std::fs::rename(&aside, dst);
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Delete `<name>.old-*` files next to `dst` (ignored while a process still runs from one).
+fn remove_stale_copies(dst: &std::path::Path) {
+    let (Some(dir), Some(name)) = (dst.parent(), dst.file_name()) else { return };
+    let prefix = format!("{}.old-", name.to_string_lossy()).to_lowercase();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().to_lowercase().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 /// `%LOCALAPPDATA%\clickguard\bin\clickguard.exe`, the installed CLI.
@@ -260,8 +301,13 @@ pub fn install_cli_command() -> anyhow::Result<Vec<Step>> {
             let detail = if same_file(&installed, &link) {
                 Ok("up to date".to_string())
             } else {
-                let _ = std::fs::remove_file(&link);
-                std::fs::hard_link(&installed, &link).map(|_| format!("linked {}", link.display()))
+                replace_busy_file(&link, |l| {
+                    if l.exists() {
+                        std::fs::remove_file(l)?;
+                    }
+                    std::fs::hard_link(&installed, l)
+                })
+                .map(|_| format!("linked {}", link.display()))
             };
             match detail {
                 Ok(d) => steps.push(Step { name: "Command in open terminals".into(), status: "ok", detail: d }),

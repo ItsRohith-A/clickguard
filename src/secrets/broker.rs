@@ -619,7 +619,13 @@ pub fn request_secrets(req: &BrokerRequest) -> anyhow::Result<Option<Vec<DotenvE
         .map(|(_, p)| p)
         .unwrap_or_default();
     if !server_ok || !util::is_clickguard_binary(&server_exe) {
-        eprintln!("Warning: vault broker pipe is not served by ClickGuard (pid {server_pid}); not using it.");
+        // A dev build (target\debug) is not next to the installed CLI either; say where it runs
+        // so that case is recognisable, and that secrets still load locally.
+        let who = if server_exe.is_empty() { format!("pid {server_pid}") } else { format!("{server_exe}, pid {server_pid}") };
+        eprintln!(
+            "Note: the vault approval pipe is served by a program that is not the installed ClickGuard ({who}); \
+             not asking it. Secrets are decrypted locally instead."
+        );
         return Ok(None);
     }
 

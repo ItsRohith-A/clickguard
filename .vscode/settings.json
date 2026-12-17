@@ -1,0 +1,5 @@
+{
+  // rust-analyzer builds into target\rust-analyzer instead of target\debug, so its
+  // proc-macro server never locks DLLs that `pnpm tauri dev` / `cargo build` must rewrite.
+  "rust-analyzer.cargo.targetDir": true
+}
