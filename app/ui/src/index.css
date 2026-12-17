@@ -9,10 +9,30 @@
  * Severity is never colour-only: badges always carry an icon and a word.
  */
 
-:root {
+/* Defaults at zero specificity, so a theme file can override any of them. */
+:where(:root) {
   --radius: 0.875rem;
+  --radius-ctl: 0.5rem; /* buttons, inputs, segmented controls */
+  --radius-ctl-inner: 0.375rem; /* the selected part inside a segmented control */
   --font-sans-stack: "Manrope Variable", "Segoe UI Variable Text", "Segoe UI", sans-serif;
   --font-mono-stack: "JetBrains Mono Variable", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); /* expo-out: fast start, long soft settle */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Primary button, active nav item, segmented thumb: neutral by default, themes restyle. */
+  --btn-primary-bg: var(--card);
+  --btn-primary-fg: var(--foreground);
+  --btn-primary-border: var(--border-strong);
+  --btn-primary-icon: var(--primary);
+  --btn-primary-shadow: none;
+  --nav-active-bg: color-mix(in oklab, var(--foreground) 8%, transparent);
+  --nav-active-fg: var(--foreground);
+  --nav-active-ring: color-mix(in oklab, var(--foreground) 7%, transparent);
+  --seg-thumb: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --seg-thumb-shadow: none;
+  --ink-card: var(--card);
+  --ink-card-fg: var(--foreground);
+  --ink-card-muted: var(--muted-foreground);
+  --ink-card-line: var(--border);
   color-scheme: light;
 }
 .dark {
@@ -89,7 +109,6 @@ body {
   background: var(--glass);
   border: 1px solid var(--glass-border);
   box-shadow: var(--elev-1), var(--highlight);
-  backdrop-filter: blur(14px) saturate(140%);
   border-radius: var(--radius);
 }
 
@@ -130,9 +149,63 @@ body {
   color: var(--muted-foreground);
 }
 
-/* Raised button surface (primary actions): faint top light over the card colour. */
+/* Primary action button: neutral raised by default, an ink pill under Stone. */
+.btn-primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border: 1px solid var(--btn-primary-border);
+  box-shadow: var(--btn-primary-shadow);
+}
+.btn-primary > svg {
+  color: var(--btn-primary-icon);
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+.dark .btn-primary:hover {
+  filter: brightness(0.94);
+}
 .btn-raised {
   background: var(--card);
+}
+
+/* Active sidebar item. */
+.nav-active {
+  background: var(--nav-active-bg);
+  color: var(--nav-active-fg);
+  box-shadow: 0 0 0 1px var(--nav-active-ring);
+}
+
+/* Counts on the active item follow its colours (an amber chip vanishes on an ink pill). */
+.nav-active .nav-badge {
+  background: color-mix(in oklab, var(--nav-active-fg) 18%, transparent);
+  color: var(--nav-active-fg);
+}
+
+/* Headline card in ink (the one figure a page leads with). Inside it, text and tints
+ * follow the ink colours; Stone also swaps in its dark-mode status colours so they stay
+ * readable on black in light mode. */
+.ink-card {
+  --foreground: var(--ink-card-fg);
+  --muted-foreground: var(--ink-card-muted);
+  --border: var(--ink-card-line);
+  --border-strong: var(--ink-card-line);
+  background: var(--ink-card);
+  color: var(--ink-card-fg);
+  border-color: var(--ink-card-line);
+  box-shadow: var(--elev-2);
+}
+[data-theme="stone"] .ink-card {
+  --primary: #e6e5e1;
+  --ok: #7fc79b;
+  --info: #9db8de;
+  --sev-low: #a3a29e;
+  --sev-medium: #e0b05c;
+  --sev-high: #f0a070;
+  --sev-critical: #f08a80;
+  --btn-primary-bg: #e6e5e1;
+  --btn-primary-fg: #0b0b0b;
+  --btn-primary-border: #e6e5e1;
 }
 
 .tabular {
@@ -210,6 +283,158 @@ body {
   animation: progress-indeterminate 1.4s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }
 
+/* ------------------------------------------------------------------ motion
+ * One vocabulary for every page: things arrive by rising and settling (expo-out), in
+ * reading order, a few dozen milliseconds apart. Nothing loops except live indicators.
+ * prefers-reduced-motion (bottom of this file) turns all of it into instant changes.
+ */
+
+/* Cards: rise, un-tilt and un-blur into place. `--i` (set by useReveal) staggers them. */
+/* Only transform and opacity: the GPU composites them without repainting the card.
+ * (Animating blur, shadows or layout repaints every frame and stutters.) */
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 22px, 0) rotate(-0.8deg) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.reveal {
+  animation: card-in 900ms var(--ease-out) both;
+  animation-delay: calc(min(var(--i, 0), 14) * 60ms + 30ms);
+  transform-origin: 30% 100%;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* App chrome (sidebar items, top bar tools): drop in once at start-up. */
+@keyframes chrome-in {
+  from { opacity: 0; transform: translate3d(0, -10px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.chrome-in {
+  animation: chrome-in 520ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 30ms + 80ms);
+}
+@keyframes rail-in {
+  from { opacity: 0; transform: translate3d(-12px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.rail-in {
+  animation: rail-in 560ms var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 28ms + 120ms);
+}
+
+/* Page title: words rise out of a mask. */
+@keyframes title-in {
+  from { transform: translateY(105%); }
+  to { transform: none; }
+}
+.title-mask {
+  display: inline-flex;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+.title-mask > span {
+  display: inline-block;
+  animation: title-in 640ms var(--ease-out) both;
+}
+
+/* A number that just changed flashes its direction's colour, then settles. */
+@keyframes tick-up {
+  from { color: var(--ok); }
+}
+@keyframes tick-down {
+  from { color: var(--sev-critical); }
+}
+.tick-up {
+  animation: tick-up 1.4s var(--ease-soft);
+}
+.tick-down {
+  animation: tick-down 1.4s var(--ease-soft);
+}
+
+/* Bell swings when new alerts arrive; the badge pops. */
+@keyframes bell-swing {
+  0% { transform: rotate(0); }
+  20% { transform: rotate(16deg); }
+  40% { transform: rotate(-13deg); }
+  60% { transform: rotate(9deg); }
+  80% { transform: rotate(-5deg); }
+  100% { transform: rotate(0); }
+}
+.bell-swing {
+  animation: bell-swing 0.8s var(--ease-soft);
+  transform-origin: 50% 10%;
+}
+@keyframes badge-pop {
+  from { transform: scale(0.3); }
+  60% { transform: scale(1.18); }
+  to { transform: scale(1); }
+}
+.badge-pop {
+  animation: badge-pop 0.55s var(--ease-out);
+}
+
+/* Interactive cards lift a little under the pointer. */
+.lift {
+  transition: transform 450ms var(--ease-out);
+}
+.lift::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--elev-2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 450ms var(--ease-out);
+}
+.lift:hover {
+  transform: translate3d(0, -3px, 0);
+}
+.lift:hover::after {
+  opacity: 1;
+}
+.lift:active {
+  transform: translate3d(0, -1px, 0) scale(0.995);
+  transition-duration: 120ms;
+}
+
+/* Segmented control: the selected thumb slides between options. */
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: var(--radius-ctl-inner);
+  background: var(--seg-thumb);
+  box-shadow: var(--seg-thumb-shadow);
+  transition:
+    transform 480ms var(--ease-out),
+    width 480ms var(--ease-out);
+  will-change: transform;
+}
+
+/* Light/dark and theme changes: the new look grows as a circle from the button that was
+ * pressed (View Transitions; lib/theme.ts sets the origin and runs the clip animation). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-new(root) {
+  z-index: 2;
+}
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
 /* Thin scrollbars that match the surfaces. */
 * {
   scrollbar-width: thin;
@@ -226,6 +451,7 @@ body {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }

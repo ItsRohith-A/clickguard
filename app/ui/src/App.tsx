@@ -1,8 +1,9 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import { ApprovalDialog, CommandPalette, ConfirmDialog, Sidebar, ThemePanel, Toasts, TopBar } from "./components/Shell";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { api } from "./lib/ipc";
+import { useReveal } from "./lib/motion";
 import { useApp } from "./lib/store";
 import { Activity } from "./pages/Activity";
 import { Incidents } from "./pages/Incidents";
@@ -127,6 +128,8 @@ export function App() {
 
   const Page = PAGES[page];
   const full = FULL_HEIGHT.has(page);
+  const pageRef = useRef<HTMLDivElement>(null);
+  useReveal(pageRef, page);
 
   return (
     <div className="app-backdrop flex h-full">
@@ -134,7 +137,7 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
         <main className={full ? "min-h-0 flex-1 overflow-hidden p-7" : "min-h-0 flex-1 overflow-y-auto p-7"}>
-          <div key={page} className="rise-in h-full">
+          <div key={page} ref={pageRef} className="h-full">
             <Page />
           </div>
         </main>

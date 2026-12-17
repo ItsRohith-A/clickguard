@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { Banner, Button, Panel, SegScoreMeter, SegmentedArcGauge, SevBadge } from "../components/ui";
+import { Banner, Button, CountUp, Panel, SegScoreMeter, SegmentedArcGauge, SevBadge } from "../components/ui";
 import { cx, fmtNum } from "../lib/format";
 import { api } from "../lib/ipc";
 import { useApp } from "../lib/store";
@@ -229,7 +229,7 @@ export function Overview() {
       <div className="grid grid-cols-12 gap-4">
         {/* Top-Left: System Health */}
         <Panel
-          className="col-span-12 xl:col-span-5"
+          className="ink-card col-span-12 xl:col-span-5"
           title="System Health"
           actions={
             <Button
@@ -270,7 +270,9 @@ export function Overview() {
 
           <SegmentedArcGauge value={score}>
             <div className="text-center">
-              <div className="tabular text-[36px] leading-none font-bold tracking-tight">{score}%</div>
+              <div className="tabular text-[36px] leading-none font-bold tracking-tight">
+                <CountUp value={score} />%
+              </div>
               <div className="mt-1 text-[11px] text-muted-foreground">
                 {missing.length === 0 ? "All hardening checks active" : `${missing.length} hardening item${missing.length === 1 ? "" : "s"} pending`}
               </div>

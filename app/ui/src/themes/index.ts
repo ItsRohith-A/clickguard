@@ -5,6 +5,7 @@
  *               2. import it below and add one entry to THEMES
  * That's all: the switcher in Tools > Appearance and the command palette pick it up.
  */
+import "./stone.css";
 import "./exon.css";
 import "./sentra.css";
 import "./cyber.css";
@@ -19,6 +20,12 @@ export interface ThemeDef {
 }
 
 export const THEMES = [
+  {
+    id: "stone",
+    label: "Stone",
+    description: "Warm stone and ink, soft cards and pill controls; colour only where it means something",
+    swatch: ["#0c0c0c", "#e6e5e1", "#9db8de", "#f08a80"],
+  },
   {
     id: "exon",
     label: "Exon",
@@ -46,4 +53,4 @@ export const THEMES = [
 ] as const satisfies readonly ThemeDef[];
 
 export type ThemeId = (typeof THEMES)[number]["id"];
-export const DEFAULT_THEME: ThemeId = "exon";
+export const DEFAULT_THEME: ThemeId = "stone";

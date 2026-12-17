@@ -9,9 +9,10 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
-import { type ButtonHTMLAttributes, type ComponentProps, type ReactNode, useEffect, useId, useRef } from "react";
+import { type ButtonHTMLAttributes, type ComponentProps, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { cx } from "../lib/format";
+import { useCountUp, useTick } from "../lib/motion";
 import type { Severity } from "../lib/types";
 
 // ---------------------------------------------------------------- buttons
@@ -20,17 +21,16 @@ type Variant = "primary" | "subtle" | "ghost" | "danger" | "outline";
 type Size = "sm" | "md" | "lg";
 
 const variants: Record<Variant, string> = {
-  primary:
-    "btn-raised border border-border-strong text-foreground font-semibold hover:border-primary/45 active:scale-[0.98] [&>svg]:text-primary",
+  primary: "btn-primary font-semibold active:scale-[0.97]",
   subtle: "bg-fg/[0.06] text-foreground border border-fg/[0.08] hover:bg-fg/[0.1] active:scale-[0.98]",
   ghost: "text-muted-foreground hover:bg-fg/[0.07] hover:text-foreground active:scale-[0.97]",
   danger: "bg-danger text-danger-foreground font-semibold hover:brightness-110 active:scale-[0.98]",
   outline: "border border-border-strong text-foreground hover:bg-fg/[0.05] active:scale-[0.98]",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-lg",
-  md: "h-8 px-3 text-[12.5px] gap-1.5 rounded-lg",
-  lg: "h-10 px-4 text-[13.5px] gap-2 rounded-[10px]",
+  sm: "h-7 px-2.5 text-[12px] gap-1.5 rounded-[var(--radius-ctl)]",
+  md: "h-8 px-3 text-[12.5px] gap-1.5 rounded-[var(--radius-ctl)]",
+  lg: "h-10 px-4 text-[13.5px] gap-2 rounded-[var(--radius-ctl)]",
 };
 
 export function Button({
@@ -49,7 +49,7 @@ export function Button({
       disabled={disabled || busy}
       aria-busy={busy || undefined}
       className={cx(
-        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[background-color,filter,transform,color,border-color] duration-150",
+        "inline-flex shrink-0 cursor-pointer items-center justify-center whitespace-nowrap font-medium transition-[background-color,filter,transform,color,border-color,box-shadow] duration-200 ease-[var(--ease-out)]",
         "disabled:pointer-events-none disabled:opacity-45",
         variants[variant],
         sizes[size],
@@ -76,7 +76,7 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cx(
-        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 hover:bg-fg/[0.07] hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+        "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-ctl)] text-muted-foreground transition-colors duration-150 hover:bg-fg/[0.07] hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
         className,
       )}
       {...props}
@@ -246,6 +246,30 @@ export function Sparkline({ values, className, label }: { values: number[]; clas
   );
 }
 
+/**
+ * A figure that counts up when it first appears and flashes the direction it moves later.
+ * `higherIsBetter: false` for counts of problems (alerts, findings).
+ */
+export function CountUp({
+  value,
+  decimals = 0,
+  higherIsBetter = true,
+  className,
+}: {
+  value: number;
+  decimals?: number;
+  higherIsBetter?: boolean;
+  className?: string;
+}) {
+  const shown = useCountUp(value);
+  const tick = useTick(value, higherIsBetter);
+  return (
+    <span className={cx("tabular", tick, className)}>
+      {shown.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}
+    </span>
+  );
+}
+
 export function StatTile({
   label,
   value,
@@ -284,7 +308,7 @@ export function StatTile({
       onClick={onClick}
       className={cx(
         "glass group relative flex min-w-0 flex-col gap-2 overflow-hidden p-4 text-left",
-        onClick && "cursor-pointer transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-primary/30",
+        onClick && "lift cursor-pointer",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -293,7 +317,9 @@ export function StatTile({
           <Icon className="size-3.5" aria-hidden />
         </span>
       </div>
-      <div className="tabular text-[24px] leading-none font-bold tracking-tight">{value}</div>
+      <div className="tabular text-[24px] leading-none font-bold tracking-tight">
+        {typeof value === "number" ? <CountUp value={value} higherIsBetter={tone === "ok" || tone === "primary"} /> : value}
+      </div>
       {sub ? <div className="truncate text-[12px] text-muted-foreground">{sub}</div> : null}
       {spark ? <Sparkline values={spark} className={cx("-mx-1 -mb-1 opacity-80", sparkCls)} label={`${label} trend`} /> : null}
     </Comp>
@@ -430,7 +456,7 @@ export function SearchInput({ className, ...props }: ComponentProps<"input">) {
         type="search"
         autoComplete="off"
         spellCheck={false}
-        className="selectable h-9 w-full rounded-[10px] border border-border-strong bg-input pr-3 pl-8 text-[13px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 focus:border-primary focus:ring-3 focus:ring-primary/15"
+        className="selectable h-9 w-full rounded-[var(--radius-ctl)] border border-border-strong bg-input pr-3 pl-8 text-[13px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 focus:border-primary focus:ring-3 focus:ring-primary/15"
         {...props}
       />
     </label>
@@ -443,7 +469,7 @@ export function TextArea({ className, ...props }: ComponentProps<"textarea">) {
       autoComplete="off"
       spellCheck={false}
       className={cx(
-        "selectable w-full resize-none rounded-[10px] border border-border-strong bg-input px-3 py-2.5 font-mono text-[12.5px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/60 focus:border-primary focus:ring-3 focus:ring-primary/15",
+        "selectable w-full resize-none rounded-[min(var(--radius-ctl),14px)] border border-border-strong bg-input px-3 py-2.5 font-mono text-[12.5px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/60 focus:border-primary focus:ring-3 focus:ring-primary/15",
         className,
       )}
       {...props}
@@ -457,7 +483,7 @@ export function TextInput({ className, ...props }: ComponentProps<"input">) {
       autoComplete="off"
       spellCheck={false}
       className={cx(
-        "selectable h-9 w-full rounded-[10px] border border-border-strong bg-input px-3 text-[13px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 focus:border-primary focus:ring-3 focus:ring-primary/15",
+        "selectable h-9 w-full rounded-[var(--radius-ctl)] border border-border-strong bg-input px-3 text-[13px] text-foreground outline-none transition-[border-color,box-shadow] placeholder:text-muted-foreground/70 focus:border-primary focus:ring-3 focus:ring-primary/15",
         className,
       )}
       {...props}
@@ -465,7 +491,7 @@ export function TextInput({ className, ...props }: ComponentProps<"input">) {
   );
 }
 
-/** Segmented control / filter chips. */
+/** Segmented control / filter chips. The selected thumb slides between options. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -477,8 +503,21 @@ export function Segmented<T extends string>({
   options: Array<{ value: T; label: string; count?: number }>;
   label: string;
 }) {
+  const wrap = useRef<HTMLDivElement>(null);
+  const [thumb, setThumb] = useState<{ left: number; width: number } | null>(null);
+  const counts = options.map((o) => o.count ?? "").join("|");
+  useLayoutEffect(() => {
+    const el = wrap.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+    setThumb(el ? { left: el.offsetLeft, width: el.offsetWidth } : null);
+  }, [value, counts, options.length]);
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 gap-0.5 rounded-lg border border-border bg-fg/[0.03] p-0.5">
+    <div
+      ref={wrap}
+      role="radiogroup"
+      aria-label={label}
+      className="relative inline-flex shrink-0 gap-0.5 rounded-[var(--radius-ctl)] border border-border bg-fg/[0.03] p-0.5"
+    >
+      {thumb ? <span className="seg-thumb" style={{ transform: `translate3d(${thumb.left}px,0,0)`, width: thumb.width }} aria-hidden /> : null}
       {options.map((o) => (
         <button
           key={o.value}
@@ -487,8 +526,8 @@ export function Segmented<T extends string>({
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cx(
-            "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[11.5px] font-medium transition-colors duration-150",
-            value === o.value ? "bg-fg/[0.1] text-foreground" : "text-muted-foreground hover:text-foreground",
+            "relative inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-ctl-inner)] px-2.5 text-[11.5px] font-medium transition-colors duration-200",
+            value === o.value ? "text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >
           {o.label}
