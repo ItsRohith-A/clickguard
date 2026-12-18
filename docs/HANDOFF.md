@@ -517,6 +517,7 @@ clickguard run [--project <id>] [--only K1,K2] [--mount <file>] -- <cmd> [args..
 3. Docs are current as of 2026-12-16 (README, docs/*.md); update USER-GUIDE.md with UI changes.
 4. Release: `pnpm tauri build`, test the installer, consider code signing (SmartScreen).
 5. Missing features, prioritised with size and file locations: **[ROADMAP.md](ROADMAP.md)**.
+   Pending-work tracker (checkboxes, build order): **[PENDING-FEATURES.md](PENDING-FEATURES.md)**.
    Keep it updated when one is built (and add it to CHANGELOG.md).
 
 ## 12. Run
