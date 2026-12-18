@@ -5,6 +5,17 @@ released yet.
 
 ## Unreleased
 
+- **App Internet (per-app internet control):** new page and `clickguard apps [list|block|allow|files]`
+  (`src/appnet.rs`). Lists programs from Start Menu shortcuts, the Uninstall registry, programs
+  online right now and existing ClickGuard rules, plus Windows download tools attackers abuse
+  (PowerShell, PowerShell ISE, mshta, wscript, cscript, certutil, bitsadmin, regsvr32). One switch
+  cuts an app off the internet: inbound + outbound Windows Firewall block rules for the program
+  and, when the app has its own folder, every helper .exe in it (Squirrel/Electron updaters,
+  versioned sub-folders; max 64 files), plus both System32/SysWOW64 copies of Windows tools. Live
+  IPv4 connections are cut at once (`SetTcpEntry` DELETE_TCB); IPv6 ones end when the app
+  restarts. "Partly blocked" flags new files after an app update. Core Windows, Defender and
+  ClickGuard can't be blocked. Rules use the `ClickGuard block:` name, so uninstall removes them.
+  Needs Administrator to change rules.
 - **Stone theme (new default) and a motion system:** warm stone light mode and near-black dark
   mode with ink accents, large soft cards, pill buttons and controls, an ink headline card on
   the Dashboard, and the Outfit font. Every theme now has page reveals (cards rise in order),

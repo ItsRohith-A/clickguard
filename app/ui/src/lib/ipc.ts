@@ -3,6 +3,8 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 
 import type {
   AclInfo,
+  AppNetList,
+  AppNetResult,
   AppPrefs,
   ApprovalDecision,
   ApprovedCommand,
@@ -84,6 +86,9 @@ export const api = {
 
   netConnections: (min: "low" | "medium" | "high" | null, limit = 400) =>
     invoke<Conn[]>("net_connections", { min, limit }),
+  appsList: () => invoke<AppNetList>("apps_list"),
+  appsFiles: (path: string) => invoke<string[]>("apps_files", { path }),
+  appsSetBlocked: (path: string, blocked: boolean) => invoke<AppNetResult>("apps_set_blocked", { path, blocked }),
   firewallList: () => invoke<FirewallRule[]>("firewall_list"),
   firewallBlock: (program: string | null, ip: string | null) => invoke<string>("firewall_block", { program, ip }),
   firewallRemove: (id: string) => invoke<void>("firewall_remove", { id }),

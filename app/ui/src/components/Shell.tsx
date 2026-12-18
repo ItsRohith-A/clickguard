@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertOctagon,
+  AppWindow,
   Bell,
   CheckCircle2,
   ChevronRight,
@@ -42,6 +43,7 @@ export const NAV: Array<{ id: Page; label: string; icon: LucideIcon; hint: strin
   { id: "incidents", label: "Alerts & Incidents", icon: Siren, hint: "Alerts correlated into attack-path cases" },
   { id: "processes", label: "Processes", icon: Cpu, hint: "Scan every running process" },
   { id: "network", label: "Network", icon: Globe2, hint: "Outbound connections, ETW DNS, and firewall" },
+  { id: "apps", label: "App Internet", icon: AppWindow, hint: "Cut any installed app off the internet" },
   { id: "secrets", label: "Secrets Vault", icon: KeyRound, hint: "DPAPI encrypted vaults, .env stubs & decoys" },
   { id: "scan", label: "Scan & Clean", icon: Radar, hint: "Find and remove infection traces" },
   { id: "protection", label: "Protection", icon: ShieldHalf, hint: "Layers, tripwire, hardening" },

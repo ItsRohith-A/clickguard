@@ -1,7 +1,7 @@
 // Release builds: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clickguard::{browsers, canary, clean, defender, firewall, guard, harden, incidents, intel, net, persistence, procscan, rules, scan, secrets, store, tamper, tripwire, uninstall};
+use clickguard::{appnet, browsers, canary, clean, defender, firewall, guard, harden, incidents, intel, net, persistence, procscan, rules, scan, secrets, store, tamper, tripwire, uninstall};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -171,6 +171,23 @@ async fn firewall_block(program: Option<String>, ip: Option<String>) -> Result<S
     })
     .await?
     .map_err(|e| e.to_string())
+}
+
+// ---------- per-app internet control ----------
+
+#[tauri::command]
+async fn apps_list() -> Result<appnet::AppList, String> {
+    blocking(appnet::list).await
+}
+
+#[tauri::command]
+async fn apps_files(path: String) -> Result<Vec<String>, String> {
+    blocking(move || appnet::files(&path)).await
+}
+
+#[tauri::command]
+async fn apps_set_blocked(path: String, blocked: bool) -> Result<appnet::ApplyResult, String> {
+    blocking(move || appnet::set_blocked(&path, blocked)).await?.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -916,6 +933,9 @@ fn main() {
             open_data_dir,
             relaunch_admin,
             net_connections,
+            apps_list,
+            apps_files,
+            apps_set_blocked,
             firewall_list,
             firewall_block,
             firewall_remove,

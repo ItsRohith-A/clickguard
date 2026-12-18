@@ -162,6 +162,20 @@ App: tauri 2 (`tray-icon`, `custom-protocol`), tauri-build 2.
 
 ## 5. Engine (src/)
 
+### appnet.rs: per-app internet control (2026-12-18, uncommitted)
+- `list()` → `AppList { apps, admin }`: Start Menu shortcuts (PowerShell WScript.Shell, cached
+  2 min), Uninstall registry `DisplayIcon` exes, `WINDOWS_TOOLS` (download LOLBins), live TCP
+  owners and programs with ClickGuard rules. Installers/uninstallers/redists are skipped; an entry
+  inside another app's folder is merged into it. ~4 s.
+- An app "owns" its folder unless the folder is shared (Program Files root, Windows, profile,
+  AppData roots, Desktop, Downloads, …) or holds another listed app; then only the exe is blocked.
+- `set_blocked(path, bool)`: Outbound + Inbound rules per file, Description `ClickGuard app:<id>`,
+  DisplayName `ClickGuard block: <app> (<exe>, out|in)`. Then `SetTcpEntry` cuts IPv4
+  connections (needs windows-sys `Win32_NetworkManagement_IpHelper`). Allow removes rules by
+  description or program path. `protected_reason()` refuses core Windows, Defender, ClickGuard.
+- Tauri `apps_list`, `apps_files({path})`, `apps_set_blocked({path,blocked})`; UI page
+  `pages/Apps.tsx` ("App Internet" in the sidebar). Not verified as admin yet.
+
 ### rules.rs: pasted-command detection
 - `Severity` is Low < Medium < High < Critical and serializes as `"Low"|"Medium"|"High"|"Critical"`.
 - `Hit { rule, severity, why }`; `Allowlist` holds trusted installer domains (for example `get.scoop.sh`).

@@ -6,6 +6,7 @@ import { api } from "./lib/ipc";
 import { useReveal } from "./lib/motion";
 import { useApp } from "./lib/store";
 import { Activity } from "./pages/Activity";
+import { Apps } from "./pages/Apps";
 import { Incidents } from "./pages/Incidents";
 import { Network } from "./pages/Network";
 import { Overview } from "./pages/Overview";
@@ -22,6 +23,7 @@ const PAGES = {
   incidents: Incidents,
   processes: Processes,
   network: Network,
+  apps: Apps,
   secrets: Secrets,
   persistence: Persistence,
   scan: Scan,
@@ -32,7 +34,7 @@ const PAGES = {
 } as const;
 
 /** Pages that fill the viewport and scroll inside their own tables. */
-const FULL_HEIGHT = new Set(["incidents", "processes", "network", "persistence", "activity"]);
+const FULL_HEIGHT = new Set(["incidents", "processes", "network", "apps", "persistence", "activity"]);
 
 export function App() {
   const page = useApp((s) => s.page);

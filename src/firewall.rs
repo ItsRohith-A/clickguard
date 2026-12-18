@@ -14,11 +14,11 @@ pub struct Rule {
     pub id: String,
 }
 
-fn q(s: &str) -> String {
+pub(crate) fn q(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-fn run(script: &str) -> anyhow::Result<String> {
+pub(crate) fn run(script: &str) -> anyhow::Result<String> {
     let out = powershell(&format!("$ErrorActionPreference='Stop'; {script}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);

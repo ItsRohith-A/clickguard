@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use clickguard::rules::{self, Severity};
-use clickguard::{clean, defender, firewall, guard, harden, intel, net, scan, secrets, store, tamper, tripwire, uninstall};
+use clickguard::{appnet, clean, defender, firewall, guard, harden, intel, net, scan, secrets, store, tamper, tripwire, uninstall};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -55,6 +55,16 @@ enum Cmd {
         action: String,
         /// Program path, IP, or rule id (for remove)
         target: Option<String>,
+    },
+    /// Per-app internet control: list apps, or cut one off the internet (needs Administrator)
+    Apps {
+        #[arg(value_parser = ["list", "block", "allow", "files"], default_value = "list")]
+        action: String,
+        /// Program path (.exe) for block / allow / files
+        path: Option<String>,
+        /// Print JSON (list)
+        #[arg(long)]
+        json: bool,
     },
     /// Update abuse.ch threat-intel lists now
     Intel,
@@ -342,6 +352,47 @@ fn main() -> anyhow::Result<()> {
                 _ => {
                     for r in firewall::list() {
                         println!("{}  (id {})", r.display_name, r.id);
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Apps { action, path, json } => {
+            let p = || path.clone().ok_or_else(|| anyhow::anyhow!("give the program's full path"));
+            match action.as_str() {
+                "block" | "allow" => {
+                    let r = appnet::set_blocked(&p()?, action == "block")?;
+                    if action == "block" {
+                        println!("Blocked: {} rule(s) added, {} live connection(s) cut.", r.added, r.dropped);
+                        if r.still_online > 0 {
+                            println!("{} connection(s) still open (IPv6 or not elevated): restart the app to end them.", r.still_online);
+                        }
+                    } else {
+                        println!("Allowed: {} rule(s) removed.", r.removed);
+                    }
+                }
+                "files" => {
+                    for f in appnet::files(&p()?) {
+                        println!("{f}");
+                    }
+                }
+                _ => {
+                    let l = appnet::list();
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&l)?);
+                    } else {
+                        for a in &l.apps {
+                            let state = match a.state.as_str() {
+                                "blocked" => "BLOCKED",
+                                "partial" => "PARTIAL",
+                                _ => "allowed",
+                            };
+                            let online = if a.online > 0 { format!("  [{} online]", a.online) } else { String::new() };
+                            println!("{state:8} {}{online}\n         {}", a.name, a.path);
+                        }
+                        if !l.admin {
+                            println!("\nNot elevated: block / allow need an Administrator terminal.");
+                        }
                     }
                 }
             }

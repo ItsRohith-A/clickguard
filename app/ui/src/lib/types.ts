@@ -87,6 +87,38 @@ export interface Conn {
   first_seen_label?: string | null;
 }
 
+/** One program in the per-app internet control list (`apps_list`). Names and paths are untrusted. */
+export interface AppNetEntry {
+  id: string;
+  name: string;
+  path: string;
+  /** Folder blocked with the app; empty = main program only. */
+  folder: string;
+  publisher: string;
+  source: "start-menu" | "installed" | "windows-tool" | "online" | "rule";
+  state: "allowed" | "blocked" | "partial";
+  rules: number;
+  missing: number;
+  online: number;
+  remotes: string[];
+  protected: string | null;
+  hint: string | null;
+  exists: boolean;
+}
+
+export interface AppNetList {
+  apps: AppNetEntry[];
+  admin: boolean;
+}
+
+export interface AppNetResult {
+  state: "allowed" | "blocked";
+  added: number;
+  removed: number;
+  dropped: number;
+  still_online: number;
+}
+
 export interface FirewallRule {
   n: string;
   i: string;

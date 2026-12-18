@@ -1,5 +1,5 @@
 // Demo data for `pnpm web:dev` in a browser. Never imported by production builds.
-import type { ApprovedCommand, BrowserScanResult, CanaryStatus, Conn, EventItem, GitHistoryFinding, ImportResult, Incident, IncidentList, IncidentStatus, MaskedKey, PersistenceEntry, ProcEntry, ProcScan, SecretFile, SecretScan, ShellIntegrationStatus, Status, UnlockState, VaultProject, WatchStatus } from "./types";
+import type { AppNetEntry, ApprovedCommand, BrowserScanResult, CanaryStatus, Conn, EventItem, GitHistoryFinding, ImportResult, Incident, IncidentList, IncidentStatus, MaskedKey, PersistenceEntry, ProcEntry, ProcScan, SecretFile, SecretScan, ShellIntegrationStatus, Status, UnlockState, VaultProject, WatchStatus } from "./types";
 
 const now = () => new Date().toISOString();
 let guard = { running: true, clipboard: true, process: true, kill: true, network: true, autoblock: false, tripwire: true, canary: true };
@@ -477,6 +477,35 @@ function makeSecrets(): SecretScan {
   };
 }
 
+const mockApp = (name: string, path: string, extra: Partial<AppNetEntry> = {}): AppNetEntry => ({
+  id: path.toLowerCase(),
+  name,
+  path,
+  folder: path.slice(0, path.lastIndexOf("\\")),
+  publisher: "",
+  source: "start-menu",
+  state: "allowed",
+  rules: 0,
+  missing: 0,
+  online: 0,
+  remotes: [],
+  protected: null,
+  hint: null,
+  exists: true,
+  ...extra,
+});
+let mockApps: AppNetEntry[] = [
+  mockApp("Google Chrome", "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", { publisher: "Google LLC", online: 24, remotes: ["142.250.183.4:443", "172.217.160.142:443"] }),
+  mockApp("Discord", "C:\\Users\\demo\\AppData\\Local\\Discord\\Update.exe", { publisher: "Discord Inc.", online: 3, remotes: ["162.159.135.234:443"] }),
+  mockApp("µTorrent", "C:\\Users\\demo\\AppData\\Roaming\\uTorrent\\uTorrent.exe", { state: "blocked", rules: 2, source: "installed" }),
+  mockApp("Spotify", "C:\\Users\\demo\\AppData\\Roaming\\Spotify\\Spotify.exe", { state: "partial", rules: 4, missing: 1 }),
+  mockApp("Windows PowerShell", "C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", { folder: "", source: "windows-tool", publisher: "Microsoft Windows", hint: "ClickFix pastes run 'irm … | iex' in PowerShell to download malware. Blocking it stops that download; local scripts still run." }),
+  mockApp("mshta", "C:\\WINDOWS\\System32\\mshta.exe", { folder: "", source: "windows-tool", publisher: "Microsoft Windows", hint: "Runs remote HTA pages; a classic fake-CAPTCHA payload launcher." }),
+  mockApp("updater", "C:\\Users\\demo\\AppData\\Local\\Temp\\updater.exe", { folder: "", source: "online", online: 1, remotes: ["185.220.101.4:9001"] }),
+  mockApp("ClickGuard", "C:\\Users\\demo\\AppData\\Local\\clickguard\\clickguard-app.exe", { protected: "ClickGuard itself" }),
+  mockApp("Visual Studio Code", "C:\\Users\\demo\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe", { publisher: "Microsoft Corporation", online: 2 }),
+];
+
 export async function mockInvoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {
   await delay(120);
   switch (cmd) {
@@ -487,6 +516,29 @@ export async function mockInvoke(cmd: string, args?: Record<string, unknown>): P
       return guard;
     case "net_connections":
       return conns;
+    case "apps_list":
+      return { apps: mockApps.map((a) => ({ ...a })), admin: true };
+    case "apps_files": {
+      const p = String(args?.path ?? "");
+      const a = mockApps.find((x) => x.path === p);
+      return a?.folder ? [p, `${a.folder}\\helper.exe`, `${a.folder}\\app-1.2.3\\${a.name}.exe`] : [p];
+    }
+    case "apps_set_blocked": {
+      await delay(700);
+      const p = String(args?.path ?? "");
+      const blocked = Boolean(args?.blocked);
+      const a = mockApps.find((x) => x.path === p);
+      const dropped = blocked ? (a?.online ?? 0) : 0;
+      if (a) {
+        a.state = blocked ? "blocked" : "allowed";
+        a.rules = blocked ? 6 : 0;
+        a.missing = 0;
+        if (blocked) a.online = 0;
+      } else if (blocked) {
+        mockApps = [mockApp(p.split("\\").pop()?.replace(/\.exe$/i, "") ?? p, p, { state: "blocked", rules: 2, source: "rule", folder: "" }), ...mockApps];
+      }
+      return { state: blocked ? "blocked" : "allowed", added: blocked ? 6 : 0, removed: blocked ? 0 : 6, dropped, still_online: 0 };
+    }
     case "firewall_list":
       return [{ n: "ClickGuard block: updater.exe", i: "{a1}" }];
     case "incidents_list":

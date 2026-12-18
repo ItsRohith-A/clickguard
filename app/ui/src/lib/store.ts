@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { api, errText, isAdminError } from "./ipc";
 import type { AclInfo, CleanReport, GuardConfig, IncidentList, ProcScan, ScanResult, SecretScan, Status, UnlockState, VaultProject } from "./types";
 
-export type Page = "overview" | "incidents" | "processes" | "network" | "secrets" | "persistence" | "scan" | "protection" | "activity" | "tools" | "settings";
+export type Page = "overview" | "incidents" | "processes" | "network" | "apps" | "secrets" | "persistence" | "scan" | "protection" | "activity" | "tools" | "settings";
 
 export interface Toast {
   id: number;
@@ -107,7 +107,7 @@ interface AppStore {
   setDefenderStopRequested: (v: boolean) => void;
 }
 
-const PAGES: Page[] = ["overview", "incidents", "processes", "network", "secrets", "persistence", "scan", "protection", "activity", "tools", "settings"];
+const PAGES: Page[] = ["overview", "incidents", "processes", "network", "apps", "secrets", "persistence", "scan", "protection", "activity", "tools", "settings"];
 
 /** `?page=processes` opens on that page (deep link; also used for UI previews). */
 function initialPage(): Page {

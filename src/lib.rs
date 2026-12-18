@@ -2,6 +2,7 @@
 //! credential tripwire, tamper watch), scanner, cleaner, Defender integration,
 //! firewall blocking and hardening. Used by the CLI and the desktop app.
 
+pub mod appnet;
 pub mod browsers;
 pub mod canary;
 pub mod clean;
